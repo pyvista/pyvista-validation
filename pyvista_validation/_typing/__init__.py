@@ -25,6 +25,7 @@ from ._array_like import _Array0D as _Array0D
 from ._array_like import _Array1D as _Array1D
 from ._array_like import _Array2D as _Array2D
 from ._array_like import _Array3D as _Array3D
+from ._array_like import _ArrayLikeOf as _ArrayLikeOf
 from ._array_like import _DTypeLike as _DTypeLike
 from ._array_like import _EmptyList as _EmptyList
 from ._array_like import _FiniteNestedList as _FiniteNestedList

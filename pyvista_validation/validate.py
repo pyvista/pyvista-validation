@@ -60,6 +60,7 @@ if TYPE_CHECKING:
 
     from pyvista_validation._cast_array import _AnyScalarInT
     from pyvista_validation._cast_array import _ScalarT
+    from pyvista_validation._typing import ArrayLikeInt
     from pyvista_validation._typing import MatrixLikeFloat
     from pyvista_validation._typing import RotationLike
     from pyvista_validation._typing import TransformLike
@@ -71,6 +72,7 @@ if TYPE_CHECKING:
     from pyvista_validation._typing import _AnyScalar
     from pyvista_validation._typing import _Array1D
     from pyvista_validation._typing import _Array2D
+    from pyvista_validation._typing import _ArrayLikeOf
     from pyvista_validation._typing import _ArrayLikeOrScalar
     from pyvista_validation._typing import _DTypeLike
     from pyvista_validation._typing import _EmptyList
@@ -427,6 +429,10 @@ def validate_array(arr: float | _NestedFloat, /, *, dtype_out: None = None, must
 def validate_array(arr: npt.NDArray[np.str_] | np.str_ | str | _NestedStr, /, *, dtype_out: None = None, must_be_real: Literal[False], to_list: Literal[False] = False, to_tuple: Literal[False] = False, **kwargs: Unpack[_ArrayKwargs]) -> npt.NDArray[np.str_]: ...
 @overload
 def validate_array(arr: npt.NDArray[_NumericT] | Sequence[_NumericT] | Sequence[Sequence[_NumericT]] | Sequence[npt.NDArray[_NumericT]] | Sequence[Sequence[npt.NDArray[_NumericT]]], /, *, dtype_out: None = None, must_be_real: bool = ..., to_list: Literal[False] = False, to_tuple: Literal[False] = False, **kwargs: Unpack[_ArrayKwargs]) -> npt.NDArray[_NumericT]: ...  # type: ignore[overload-overlap]
+@overload
+def validate_array(arr: int | np.integer | _ArrayLikeOf[int, np.integer], /, *, dtype_out: None = None, must_be_real: bool = ..., to_list: Literal[False] = False, to_tuple: Literal[False] = False, **kwargs: Unpack[_ArrayKwargs]) -> npt.NDArray[np.integer]: ...  # type: ignore[overload-overlap]
+@overload
+def validate_array(arr: int | np.integer | np.bool_ | ArrayLikeInt, /, *, dtype_out: None = None, must_be_real: bool = ..., to_list: Literal[False] = False, to_tuple: Literal[False] = False, **kwargs: Unpack[_ArrayKwargs]) -> npt.NDArray[np.integer | np.bool_]: ...  # type: ignore[overload-overlap]
 @overload
 def validate_array(arr: _ArrayLikeOrScalar, /, *, dtype_out: type[_ScalarT], must_be_real: bool = ..., to_list: Literal[False] = False, to_tuple: Literal[False] = False, **kwargs: Unpack[_ArrayKwargs]) -> npt.NDArray[_ScalarT]: ...  # type: ignore[overload-overlap]
 @overload
