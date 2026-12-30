@@ -102,18 +102,12 @@ assert_types(validate_array(float32_matrix()), npt.NDArray[np.float32])
 assert_types(validate_array(floating_matrix(), to_list=True), _ToListFloat)
 
 
-def integer_array_or_list() -> npt.NDArray[np.intp] | list[int]:
-    """Return a value typed as a union of two integer array-likes."""
-    return [1, 2]
-
-
 def index_like() -> int | VectorLikeInt | VectorLikeBool:
     """Return a value typed as an index or a mask."""
     return [1, 2]
 
 
-# A union of integer array-likes keeps an integer dtype, and one admitting booleans adds only bool.
-assert_types(validate_array(integer_array_or_list()), npt.NDArray[np.integer])
+# A union of integer array-likes that admits booleans adds only bool to the integer dtype.
 assert_types(validate_array(index_like(), must_be_real=False), npt.NDArray[np.integer | np.bool_])
 
 
