@@ -2448,6 +2448,8 @@ def test_huge_int_fails_value_checks_with_value_error():
         validate_arrayN_unsigned(HUGE)
     with pytest.raises(ValueError, match='must all be greater than 1'):
         check_greater_than(1, HUGE)
+    with pytest.raises(ValueError, match='must all be less than or equal to 3'):
+        validate_dimensionality(HUGE)
 
 
 @pytest.mark.parametrize(

@@ -2146,8 +2146,10 @@ def validate_dimensionality(
         shape = ()
     _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_have_shape', shape)
 
+    # A huge integer is validated as the number it is, not as the object array it becomes
+    value = dimensionality if _is_huge_int(dimensionality) else as_array
     return cast(
-        '_DimensionalityOut', validate_array(cast('npt.NDArray[_Scalar]', as_array), **kwargs)
+        '_DimensionalityOut', validate_array(cast('npt.NDArray[_Scalar]', value), **kwargs)
     )
 
 
