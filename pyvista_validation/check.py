@@ -340,6 +340,54 @@ def check_sorted(
     return array
 
 
+def check_unique(array: _AnyArrayT, /, *, name: str = 'Array') -> _AnyArrayT:
+    """Check if an array's values are all different.
+
+    Values are compared for exact equality over the whole array, whatever its
+    shape. ``NaN`` values are not equal to each other, so an array with
+    several ``NaN`` values has no duplicates.
+
+    Parameters
+    ----------
+    array : float | ArrayLikeFloat
+        Number or array to check.
+
+    name : str, default: "Array"
+        Variable name to use in the error messages if any are raised.
+
+    Returns
+    -------
+    array_like
+        The input, unchanged.
+
+    Raises
+    ------
+    ValueError
+        If any value occurs more than once in the array.
+
+    See Also
+    --------
+    check_sorted
+
+    Examples
+    --------
+    Check if an array's values are unique.
+
+    >>> from pyvista_validation import check_unique
+    >>> check_unique([3, 1, 2])
+    [3, 1, 2]
+
+    """
+    array_: npt.NDArray[_AnyDType] = (
+        array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
+    )
+    ordered = np.sort(array_, axis=None)
+    if np.any(ordered[1:] == ordered[:-1]):
+        msg = f'{name} must not contain duplicate values.'
+        raise ValueError(msg)
+    return array
+
+
 def check_finite(array: _ArrayT, /, *, name: str = 'Array') -> _ArrayT:
     """Check if an array has finite values, that is, no NaN or Inf values.
 
@@ -1525,6 +1573,7 @@ if not TYPE_CHECKING:
             'check_subdtype',
             'check_real',
             'check_sorted',
+            'check_unique',
             'check_finite',
             'check_integer',
             'check_nonnegative',

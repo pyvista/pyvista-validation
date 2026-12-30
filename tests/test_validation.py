@@ -37,6 +37,7 @@ from pyvista_validation import check_sorted
 from pyvista_validation import check_string
 from pyvista_validation import check_subdtype
 from pyvista_validation import check_type
+from pyvista_validation import check_unique
 from pyvista_validation import validate_array
 from pyvista_validation import validate_array3
 from pyvista_validation import validate_arrayN
@@ -2416,3 +2417,57 @@ class ArrayLike:
 def test_array_input_does_not_resolve_optional_dependencies(function, make, unresolved_lazy_names):
     function(make())
     assert not any(name in vars(_lazy_import) for name in LAZY_NAMES)
+
+
+@pytest.mark.parametrize(
+    'array',
+    [
+        [3, 1, 2],
+        (0.5, 1.5),
+        np.array([[1, 2], [3, 4]]),
+        ['a', 'b'],
+        [0.0, np.nan, np.nan],
+        [1, 1.5],
+        [0.1 + 0.2, 0.3],
+        [],
+        [7],
+        5,
+        np.array(5.0),
+    ],
+    ids=repr,
+)
+def test_check_unique(array):
+    assert check_unique(array) is array
+
+
+@pytest.mark.parametrize(
+    'array',
+    [
+        [1, 2, 1],
+        [0.5, 0.5],
+        np.array([[1, 2], [3, 1]]),
+        ['a', 'b', 'a'],
+        [1, 1.0],
+        [0.0, -0.0],
+        [np.inf, np.inf],
+        [True, True],
+    ],
+    ids=repr,
+)
+def test_check_unique_raises(array):
+    with pytest.raises(ValueError, match=r'^Array must not contain duplicate values\.$'):
+        check_unique(array)
+    with pytest.raises(ValueError, match=r'^Coordinates must not contain duplicate values\.$'):
+        check_unique(array, name='Coordinates')
+
+
+def test_validate_array_must_be_unique():
+    assert validate_array([3.0, 1.0, 2.0], must_be_unique=True).tolist() == [3.0, 1.0, 2.0]
+    assert validate_arrayN((0, 1, 2), must_be_unique=True, to_tuple=True) == (0, 1, 2)
+    assert validate_array([1, 1], must_be_unique=False).tolist() == [1, 1]
+    with pytest.raises(ValueError, match=r'^x must not contain duplicate values\.$'):
+        validate_array([1.0, 2.0, 1.0], must_be_unique=True, name='x')
+    with pytest.raises(ValueError, match='must not contain duplicate values'):
+        validate_arrayN([0, 1, 1], must_be_unique=True)
+    with pytest.raises(ValueError, match='must not contain duplicate values'):
+        validate_array3(1.0, broadcast=True, must_be_unique=True)

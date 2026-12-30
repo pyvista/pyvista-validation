@@ -245,6 +245,7 @@ def validate_array_kwargs(rng, array):
         'must_be_real': bool(pick([True, True, False])),
         'must_be_integer': bool(pick([False, True])),
         'must_be_sorted': pick([False, True, {'ascending': False}, {'strict': True, 'axis': 0}]),
+        'must_be_unique': pick([None, None, False, True]),
         'must_be_in_range': pick([None, [0, 1], [-2, 2**63], [1, 0]]),
         'strict_lower_bound': bool(pick([False, True])),
         'strict_upper_bound': bool(pick([False, True])),

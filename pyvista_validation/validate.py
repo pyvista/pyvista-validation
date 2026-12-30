@@ -42,6 +42,7 @@ from pyvista_validation.check import check_shape
 from pyvista_validation.check import check_sorted
 from pyvista_validation.check import check_string
 from pyvista_validation.check import check_subdtype
+from pyvista_validation.check import check_unique
 
 if sys.version_info >= (3, 13):
     from typing import TypeVar
@@ -216,6 +217,7 @@ class _CheckKwargs(TypedDict, total=False):
     must_have_min_length: int | None
     must_have_max_length: int | None
     must_be_finite: bool
+    must_be_unique: bool
     must_be_in_range: VectorLikeFloat | None
     strict_lower_bound: bool
     strict_upper_bound: bool
@@ -537,6 +539,7 @@ def validate_array(
     must_be_real: bool = True,
     must_be_integer: bool = False,
     must_be_sorted: bool | _SortedKwargs = False,
+    must_be_unique: bool = False,
     must_be_in_range: VectorLikeFloat | None = None,
     strict_lower_bound: bool = False,
     strict_upper_bound: bool = False,
@@ -658,6 +661,11 @@ def validate_array(
         To check for descending order, enforce strict ordering, or to check
         along a different axis, use a ``dict`` with keyword arguments that
         will be passed to ``check_sorted``.
+
+    must_be_unique : bool, default: False
+        :func:`Check <pyvista_validation.check.check_unique>`
+        if the array's values are all different. ``NaN`` values are not
+        equal to each other.
 
     must_be_in_range : VectorLikeFloat, optional
         :func:`Check <pyvista_validation.check.check_range>`
@@ -810,6 +818,8 @@ def validate_array(
             check_sorted(arr_out, name=name)
         else:
             check_sorted(arr_out, **must_be_sorted, name=name)
+    if must_be_unique:
+        check_unique(arr_out, name=name)
 
     # Process output
     if dtype_out is not None:

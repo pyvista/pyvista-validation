@@ -22,6 +22,7 @@ from .check import check_sorted as check_sorted
 from .check import check_string as check_string
 from .check import check_subdtype as check_subdtype
 from .check import check_type as check_type
+from .check import check_unique as check_unique
 from .validate import validate_array as validate_array
 from .validate import validate_array3 as validate_array3
 from .validate import validate_arrayN as validate_arrayN
