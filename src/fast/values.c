@@ -713,8 +713,9 @@ static int sorted_ok(PyArrayObject *array, int ascending, int strict, PyObject *
 
 /* ---- Unique ----------------------------------------------------------------------------- */
 
-/* check_unique: whether no two elements are equal. 1, 0, or -1 to fall back. */
-static int unique_ok(PyArrayObject *array)
+/* check_unique: whether no two elements are equal, NaN equal to NaN with `equal_nan`. 1, 0,
+ * or -1 to fall back. */
+static int unique_ok(PyArrayObject *array, int equal_nan)
 {
     int typenum = PyArray_TYPE(array);
     if (!values_supported(typenum) || !PyArray_ISNOTSWAPPED(array)) {
@@ -724,7 +725,7 @@ static int unique_ok(PyArrayObject *array)
     if (n < 2) {
         return 1;
     }
-    /* A sorted copy puts equal elements side by side, and NaN is not equal to itself */
+    /* A sorted copy puts equal elements side by side, with every NaN at the end */
     PyObject *sorted = PyArray_Flatten(array, NPY_CORDER);
     if (sorted == NULL || PyArray_Sort((PyArrayObject *)sorted, 0, NPY_QUICKSORT) < 0) {
         PyErr_Clear();
@@ -737,14 +738,17 @@ static int unique_ok(PyArrayObject *array)
     for (npy_intp k = 1; unique && k < n; k++) {
         const char *here = p + (size_t)k * itemsize, *before = here - itemsize;
         if (typenum == NPY_DOUBLE) {
-            unique = ((const npy_double *)p)[k] != ((const npy_double *)p)[k - 1];
+            npy_double x = ((const npy_double *)p)[k], y = ((const npy_double *)p)[k - 1];
+            unique = x != y && !(equal_nan && x != x && y != y);
         }
         else if (typenum == NPY_FLOAT) {
-            unique = ((const npy_float *)p)[k] != ((const npy_float *)p)[k - 1];
+            npy_float x = ((const npy_float *)p)[k], y = ((const npy_float *)p)[k - 1];
+            unique = x != y && !(equal_nan && x != x && y != y);
         }
         else if (typenum == NPY_HALF) {
-            unique = half_to_float(((const npy_uint16 *)p)[k]) !=
-                     half_to_float(((const npy_uint16 *)p)[k - 1]);
+            float x = half_to_float(((const npy_uint16 *)p)[k]);
+            float y = half_to_float(((const npy_uint16 *)p)[k - 1]);
+            unique = x != y && !(equal_nan && x != x && y != y);
         }
         else {
             unique = memcmp(here, before, itemsize) != 0;

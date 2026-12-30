@@ -664,8 +664,8 @@ def validate_array(
 
     must_be_unique : bool, default: False
         :func:`Check <pyvista_validation.check.check_unique>`
-        if the array's values are all different. ``NaN`` values are not
-        equal to each other.
+        if the array's values are all different. ``NaN`` values are equal
+        to each other.
 
     must_be_in_range : VectorLikeFloat, optional
         :func:`Check <pyvista_validation.check.check_range>`

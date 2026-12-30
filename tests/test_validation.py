@@ -2426,7 +2426,7 @@ def test_array_input_does_not_resolve_optional_dependencies(function, make, unre
         (0.5, 1.5),
         np.array([[1, 2], [3, 4]]),
         ['a', 'b'],
-        [0.0, np.nan, np.nan],
+        [0.0, np.nan],
         [1, 1.5],
         [0.1 + 0.2, 0.3],
         [],
@@ -2451,6 +2451,9 @@ def test_check_unique(array):
         [0.0, -0.0],
         [np.inf, np.inf],
         [True, True],
+        [0.0, np.nan, np.nan],
+        np.array([np.nan, 1.0, np.nan], dtype=np.float32),
+        [complex(np.nan, 0), complex(np.nan, 0)],
     ],
     ids=repr,
 )
@@ -2461,10 +2464,33 @@ def test_check_unique_raises(array):
         check_unique(array, name='Coordinates')
 
 
+@pytest.mark.parametrize(
+    'array',
+    [
+        [0.0, np.nan, np.nan],
+        np.array([np.nan, 1.0, np.nan], dtype=np.float32),
+        np.array([np.nan, np.nan], dtype=np.float16),
+        [complex(np.nan, 0), complex(np.nan, 0)],
+    ],
+    ids=repr,
+)
+def test_check_unique_equal_nan(array):
+    assert check_unique(array, equal_nan=False) is array
+    with pytest.raises(ValueError, match='must not contain duplicate values'):
+        check_unique(array, equal_nan=True)
+
+
+def test_check_unique_equal_nan_keeps_other_duplicates():
+    with pytest.raises(ValueError, match='must not contain duplicate values'):
+        check_unique([1.0, np.nan, 1.0], equal_nan=False)
+
+
 def test_validate_array_must_be_unique():
     assert validate_array([3.0, 1.0, 2.0], must_be_unique=True).tolist() == [3.0, 1.0, 2.0]
     assert validate_arrayN((0, 1, 2), must_be_unique=True, to_tuple=True) == (0, 1, 2)
     assert validate_array([1, 1], must_be_unique=False).tolist() == [1, 1]
+    with pytest.raises(ValueError, match='must not contain duplicate values'):
+        validate_array([np.nan, np.nan], must_be_unique=True, must_be_finite=False)
     with pytest.raises(ValueError, match=r'^x must not contain duplicate values\.$'):
         validate_array([1.0, 2.0, 1.0], must_be_unique=True, name='x')
     with pytest.raises(ValueError, match='must not contain duplicate values'):

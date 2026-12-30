@@ -340,17 +340,23 @@ def check_sorted(
     return array
 
 
-def check_unique(array: _AnyArrayT, /, *, name: str = 'Array') -> _AnyArrayT:
+def check_unique(
+    array: _AnyArrayT, /, *, equal_nan: bool = True, name: str = 'Array'
+) -> _AnyArrayT:
     """Check if an array's values are all different.
 
     Values are compared for exact equality over the whole array, whatever its
-    shape. ``NaN`` values are not equal to each other, so an array with
-    several ``NaN`` values has no duplicates.
+    shape.
 
     Parameters
     ----------
     array : float | ArrayLikeFloat
         Number or array to check.
+
+    equal_nan : bool, default: True
+        If ``True``, ``NaN`` values are equal to each other, so an array with
+        several ``NaN`` values has duplicates. If ``False``, a ``NaN`` value is
+        never a duplicate.
 
     name : str, default: "Array"
         Variable name to use in the error messages if any are raised.
@@ -382,7 +388,10 @@ def check_unique(array: _AnyArrayT, /, *, name: str = 'Array') -> _AnyArrayT:
         array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
     )
     ordered = np.sort(array_, axis=None)
-    if np.any(ordered[1:] == ordered[:-1]):
+    duplicated = bool(np.any(ordered[1:] == ordered[:-1]))
+    if not duplicated and equal_nan and ordered.dtype.kind in 'fc':
+        duplicated = np.count_nonzero(np.isnan(ordered)) > 1
+    if duplicated:
         msg = f'{name} must not contain duplicate values.'
         raise ValueError(msg)
     return array

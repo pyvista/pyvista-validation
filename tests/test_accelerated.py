@@ -199,7 +199,8 @@ RANGES = [
 @pytest.mark.parametrize('array', ARRAYS.values(), ids=ARRAYS)
 def test_value_checks_agree(array, pure):
     assert_same(pyvista_validation.check_finite, pure.check_finite, array)
-    assert_same(pyvista_validation.check_unique, pure.check_unique, array)
+    for equal_nan in (True, False):
+        assert_same(pyvista_validation.check_unique, pure.check_unique, array, equal_nan=equal_nan)
     assert_same(pyvista_validation.check_nonnegative, pure.check_nonnegative, array)
     for strict in (True, False):
         assert_same(pyvista_validation.check_integer, pure.check_integer, array, strict=strict)

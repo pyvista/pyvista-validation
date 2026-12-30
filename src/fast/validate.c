@@ -183,7 +183,7 @@ static PyObject *array_core(PyObject *const *a)
         }
     }
 
-    if (unique && unique_ok(array) != 1) {
+    if (unique && unique_ok(array, 1) != 1) {
         DECLINE;
     }
 
