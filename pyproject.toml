@@ -11,6 +11,7 @@ dev = [
   'pytest',
   'pytest-cov',
   'scipy-stubs',
+  'ty',
   'type-assert==0.6.0',
 ]
 docs = [
@@ -87,6 +88,12 @@ enable_error_code = ['ignore-without-code', 'redundant-expr', 'truthy-bool']
 packages = ['pyvista_validation']
 strict = true
 warn_unreachable = true
+
+[tool.ty.src]
+include = ['pyvista_validation']
+
+[tool.ty.terminal]
+error-on-warning = true
 
 [tool.pytest.ini_options]
 addopts = '--cov=pyvista_validation --cov-fail-under=95'
