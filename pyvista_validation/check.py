@@ -390,7 +390,8 @@ def check_unique(
     ordered = np.sort(array_, axis=None)
     duplicated = bool(np.any(ordered[1:] == ordered[:-1]))
     if not duplicated and equal_nan and ordered.dtype.kind in 'fc':
-        duplicated = np.count_nonzero(np.isnan(ordered)) > 1
+        inexact = cast('npt.NDArray[np.inexact]', ordered)
+        duplicated = int(np.count_nonzero(np.isnan(inexact))) > 1
     if duplicated:
         msg = f'{name} must not contain duplicate values.'
         raise ValueError(msg)
