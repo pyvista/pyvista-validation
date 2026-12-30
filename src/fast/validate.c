@@ -13,6 +13,7 @@ static const char *const ARRAY_NAMES[] = {
     "must_be_real",
     "must_be_integer",
     "must_be_sorted",
+    "must_be_unique",
     "must_be_in_range",
     "strict_lower_bound",
     "strict_upper_bound",
@@ -38,6 +39,7 @@ enum {
     A_REAL,
     A_INTEGER,
     A_SORTED,
+    A_UNIQUE,
     A_RANGE,
     A_STRICT_LOWER,
     A_STRICT_UPPER,
@@ -66,8 +68,9 @@ static PyObject *array_core(PyObject *const *a)
     int finite = truth(a[A_FINITE], 0);
     int integer = truth(a[A_INTEGER], 0);
     int sorted_ = truth(a[A_SORTED], 0);
+    int unique = truth(a[A_UNIQUE], 0);
     if ((as_any | copy | to_list_ | to_tuple_ | must_be_real | nonnegative | finite | integer |
-         sorted_) < 0) {
+         sorted_ | unique) < 0) {
         PyErr_Clear();
         RETURN_FALLBACK;
     }
@@ -180,6 +183,10 @@ static PyObject *array_core(PyObject *const *a)
         }
     }
 
+    if (unique && unique_ok(array) != 1) {
+        DECLINE;
+    }
+
     if (GIVEN(a[A_DTYPE_OUT])) {
         PyObject *cast = cast_to(array, a[A_DTYPE_OUT]);
         Py_DECREF(out);
@@ -227,6 +234,7 @@ static const char *const FAMILY_NAMES[] = {
     "must_be_real",
     "must_be_integer",
     "must_be_sorted",
+    "must_be_unique",
     "must_be_in_range",
     "strict_lower_bound",
     "strict_upper_bound",

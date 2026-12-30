@@ -175,6 +175,7 @@ static const entry TABLE[] = {
     {"check_iterable_items", fast_check_iterable_items},
     {"check_contains", fast_check_contains},
     {"check_finite", fast_check_finite},
+    {"check_unique", fast_check_unique},
     {"check_nonnegative", fast_check_nonnegative},
     {"check_integer", fast_check_integer},
     {"check_greater_than", fast_check_greater_than},
@@ -299,7 +300,7 @@ static params *ALL_PARAMS[] = {
     &LENGTH_PARAMS,     &NUMBER_PARAMS, &STRING_PARAMS,      &SEQUENCE_PARAMS,
     &ITERABLE_PARAMS,   &INSTANCE_PARAMS, &TYPE_PARAMS,      &ITEMS_PARAMS,
     &CONTAINS_PARAMS,   &FAMILY_PARAMS, &TRANSFORM4X4_PARAMS, &TRANSFORM3X3_PARAMS,
-    &AXES_PARAMS,       &ROTATION_PARAMS,
+    &AXES_PARAMS,       &ROTATION_PARAMS, &UNIQUE_PARAMS,
 };
 
 PyMODINIT_FUNC PyInit__fast(void)
