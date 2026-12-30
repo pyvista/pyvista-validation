@@ -1176,12 +1176,12 @@ def validate_transform3x3(transform: Sequence[Sequence[int]], /, *, must_be_fini
 @overload
 def validate_transform3x3(transform: Sequence[Sequence[float]], /, *, must_be_finite: bool = ..., name: str = ...) -> _Array2D[np.float64]: ...
 @overload
-def validate_transform3x3(transform: _lazy_import.vtkMatrix3x3 | _lazy_import.vtkMatrix4x4 | _lazy_import.vtkTransform | _lazy_import.Rotation[tuple[()]], /, *, must_be_finite: bool = ..., name: str = ...) -> _Array2D[np.float64]: ...
+def validate_transform3x3(transform: _lazy_import.vtkMatrix3x3 | _lazy_import.Rotation[tuple[()]], /, *, must_be_finite: bool = ..., name: str = ...) -> _Array2D[np.float64]: ...
 @overload
 def validate_transform3x3(transform: Sequence[Sequence[_AnyScalarInT] | _Array1D[_AnyScalarInT]], /, *, must_be_finite: bool = ..., name: str = ...) -> _Array2D[_AnyScalarInT]: ...
 # fmt: on
 def validate_transform3x3(
-    transform: TransformLike, /, *, must_be_finite: bool = True, name: str = 'Transform'
+    transform: RotationLike, /, *, must_be_finite: bool = True, name: str = 'Transform'
 ) -> _Array2D[_AnyDType]:
     """Validate transform-like input as a 3x3 ``ndarray``.
 

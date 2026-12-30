@@ -118,3 +118,11 @@ assert_types(
 def stacked_rotation() -> None:
     """Pass a stack of rotations to ``validate_rotation``."""
     validate_rotation(Rotation.random(2))  # type: ignore[arg-type]
+
+
+# Never called; each ignore is reported as unused if the checker stops rejecting the call.
+def four_by_four() -> None:
+    """Pass 4x4 transforms to ``validate_transform3x3``."""
+    validate_transform3x3(vtkMatrix4x4())  # type: ignore[call-overload]
+    validate_transform3x3(vtkTransform())  # type: ignore[call-overload]
+    validate_transform3x3(transform_like())  # type: ignore[arg-type]
