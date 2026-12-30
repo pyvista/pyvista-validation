@@ -988,7 +988,7 @@ def validate_rotation(rotation: Sequence[Sequence[float]], must_have_handedness:
 @overload
 def validate_rotation(rotation: _lazy_import.vtkMatrix3x3 | _lazy_import.Rotation[tuple[()]], must_have_handedness: Literal['right', 'left'] | None = ..., *, tolerance: float = ..., name: str = ...) -> _Array2D[np.float64]: ...
 @overload
-def validate_rotation(rotation: Sequence[Sequence[_AnyScalarInT] | _Array1D[_AnyScalarInT]], must_have_handedness: Literal['right', 'left'] | None = ..., *, tolerance: float = ..., name: str = ...) -> _Array2D[_AnyScalarInT]: ...
+def validate_rotation(rotation: Sequence[Sequence[np.floating | np.integer | np.bool_] | _Array1D[np.floating | np.integer | np.bool_]], must_have_handedness: Literal['right', 'left'] | None = ..., *, tolerance: float = ..., name: str = ...) -> _Array2D[_Real]: ...
 # fmt: on
 def validate_rotation(
     rotation: RotationLike,
@@ -1079,7 +1079,7 @@ def validate_rotation(
 @overload
 def validate_transform4x4(transform: npt.NDArray[_FloatingT], /, *, must_be_finite: bool = ..., name: str = ...) -> _Array2D[_FloatingT]: ...
 @overload
-def validate_transform4x4(transform: npt.NDArray[np.integer], /, *, must_be_finite: bool = ..., name: str = ...) -> _Array2D[np.float64]: ...
+def validate_transform4x4(transform: npt.NDArray[_Integer], /, *, must_be_finite: bool = ..., name: str = ...) -> _Array2D[np.float64]: ...
 @overload
 def validate_transform4x4(transform: npt.NDArray[np.floating | np.integer | np.bool_], /, *, must_be_finite: bool = ..., name: str = ...) -> _Array2D[np.floating]: ...
 @overload
@@ -1143,7 +1143,7 @@ def validate_transform4x4(
         if isinstance(transform, _lazy_import.vtkTransform):
             return _array_from_vtkmatrix(transform.GetMatrix(), shape=(4, 4))
         try:
-            # An array-like was validated above, which leaves the VTK and SciPy objects
+            # Array-likes returned above; what is not a VTK or SciPy object raises TypeError
             other = cast('_lazy_import.vtkMatrix3x3 | _lazy_import.Rotation[tuple[()]]', transform)
             arr = validate_transform3x3(other, must_be_finite=must_be_finite, name=name)
         except TypeError:
@@ -1178,7 +1178,7 @@ def validate_transform3x3(transform: Sequence[Sequence[float]], /, *, must_be_fi
 @overload
 def validate_transform3x3(transform: _lazy_import.vtkMatrix3x3 | _lazy_import.Rotation[tuple[()]], /, *, must_be_finite: bool = ..., name: str = ...) -> _Array2D[np.float64]: ...
 @overload
-def validate_transform3x3(transform: Sequence[Sequence[_AnyScalarInT] | _Array1D[_AnyScalarInT]], /, *, must_be_finite: bool = ..., name: str = ...) -> _Array2D[_AnyScalarInT]: ...
+def validate_transform3x3(transform: Sequence[Sequence[np.floating | np.integer | np.bool_] | _Array1D[np.floating | np.integer | np.bool_]], /, *, must_be_finite: bool = ..., name: str = ...) -> _Array2D[_Real]: ...
 # fmt: on
 def validate_transform3x3(
     transform: RotationLike, /, *, must_be_finite: bool = True, name: str = 'Transform'

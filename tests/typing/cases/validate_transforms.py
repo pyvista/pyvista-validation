@@ -17,8 +17,8 @@ from pyvista_validation import validate_transform4x4
 from pyvista_validation._typing import RotationLike
 from pyvista_validation._typing import TransformLike
 from pyvista_validation._typing import _Array2D
+from pyvista_validation._typing import _Real
 from pyvista_validation._typing import _Scalar
-from pyvista_validation._typing._array_like import _FloatDType
 
 
 def flag() -> bool:
@@ -46,9 +46,19 @@ def integer_array() -> npt.NDArray[np.integer]:
     return np.eye(4, dtype=int)
 
 
-def real_array() -> npt.NDArray[_FloatDType]:
-    """Return an array typed as any real dtype."""
+def real_array() -> npt.NDArray[np.floating | np.integer]:
+    """Return an array typed as any floating or integer dtype."""
     return np.eye(4)
+
+
+def mixed_array() -> npt.NDArray[np.floating | np.integer | np.bool_]:
+    """Return an array typed as any floating, integer or boolean dtype."""
+    return np.eye(4)
+
+
+def rows() -> list[npt.NDArray[np.float32]]:
+    """Return the rows of a 3x3 matrix as arrays."""
+    return list(np.eye(3, dtype=np.float32))
 
 
 assert_types(validate_axes(np.eye(3, dtype=np.int64)), _Array2D[np.float64])
@@ -64,13 +74,17 @@ assert_types(
 )
 assert_types(validate_rotation(vtkMatrix3x3()), _Array2D[np.float64])
 assert_types(validate_rotation(Rotation.identity()), _Array2D[np.float64])
-assert_types(validate_rotation(rotation_like()), _Array2D[np.float64] | _Array2D[_FloatDType])
-assert_types(validate_rotation(floating_array()[:3, :3]), _Array2D[np.floating])
-assert_types(validate_rotation(real_array()[:3, :3]), _Array2D[_FloatDType])
 assert_types(
-    validate_rotation([np.array([1.0, 0, 0]), np.array([0, 1.0, 0]), np.array([0, 0, 1.0])]),
-    _Array2D[np.float64],
+    validate_rotation(rotation_like()),
+    _Array2D[np.float64] | _Array2D[_Real] | _Array2D[np.floating | np.integer | np.bool_],
 )
+assert_types(validate_rotation(floating_array()[:3, :3]), _Array2D[np.floating])
+assert_types(validate_rotation(integer_array()[:3, :3]), _Array2D[np.integer])
+assert_types(validate_rotation(real_array()[:3, :3]), _Array2D[np.floating | np.integer])
+assert_types(
+    validate_rotation(mixed_array()[:3, :3]), _Array2D[np.floating | np.integer | np.bool_]
+)
+assert_types(validate_rotation(rows()), _Array2D[_Real])
 assert_types(validate_rotation(np.eye(3), 'right'), _Array2D[np.float64])
 assert_types(validate_transform3x3(np.eye(3, dtype=np.float32)), _Array2D[np.float32])
 assert_types(validate_transform3x3([[1, 0, 0], [0, 1, 0], [0, 0, 1]]), _Array2D[np.int64])
@@ -80,10 +94,17 @@ assert_types(
 )
 assert_types(validate_transform3x3(vtkMatrix3x3()), _Array2D[np.float64])
 assert_types(validate_transform3x3(Rotation.identity()), _Array2D[np.float64])
-assert_types(validate_transform3x3(rotation_like()), _Array2D[np.float64] | _Array2D[_FloatDType])
+assert_types(
+    validate_transform3x3(rotation_like()),
+    _Array2D[np.float64] | _Array2D[_Real] | _Array2D[np.floating | np.integer | np.bool_],
+)
 assert_types(validate_transform3x3(floating_array()[:3, :3]), _Array2D[np.floating])
 assert_types(validate_transform3x3(integer_array()[:3, :3]), _Array2D[np.integer])
-assert_types(validate_transform3x3(real_array()[:3, :3]), _Array2D[_FloatDType])
+assert_types(validate_transform3x3(real_array()[:3, :3]), _Array2D[np.floating | np.integer])
+assert_types(
+    validate_transform3x3(mixed_array()[:3, :3]), _Array2D[np.floating | np.integer | np.bool_]
+)
+assert_types(validate_transform3x3(rows()), _Array2D[_Real])
 assert_types(
     validate_transform4x4(np.eye(4, dtype=np.float32)),
     _Array2D[np.float32],
@@ -103,7 +124,9 @@ assert_types(validate_transform4x4(vtkTransform()), _Array2D[np.float64])
 assert_types(validate_transform4x4(Rotation.identity()), _Array2D[np.float64])
 assert_types(validate_transform4x4(transform_like()), _Array2D[np.floating])
 assert_types(validate_transform4x4(floating_array()), _Array2D[np.floating])
+assert_types(validate_transform4x4(integer_array()), _Array2D[np.floating])
 assert_types(validate_transform4x4(real_array()), _Array2D[np.floating])
+assert_types(validate_transform4x4(mixed_array()), _Array2D[np.floating])
 assert_types(
     validate_transform4x4(np.eye(3, dtype=np.float32)),
     _Array2D[np.float32],
