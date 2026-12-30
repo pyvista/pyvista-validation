@@ -29,6 +29,9 @@ from pyvista_validation import _lazy_import
 from pyvista_validation._accelerate import accelerate
 from pyvista_validation._cast_array import _cast_to_numpy
 from pyvista_validation._cast_array import _cast_to_tuple
+from pyvista_validation._cast_array import _is_huge_int
+from pyvista_validation._cast_array import _object_array_error
+from pyvista_validation._cast_array import _to_tuple
 from pyvista_validation._cast_array import _tolist
 from pyvista_validation.check import check_contains
 from pyvista_validation.check import check_finite
@@ -812,6 +815,12 @@ def validate_array(
             check_sorted(arr_out, **must_be_sorted, name=name)
 
     # Process output
+    if _is_huge_int(arr) and (dtype_out is None or not np.issubdtype(dtype_out, np.floating)):
+        # No integer array holds the value: only a list or tuple returns it unchanged
+        if dtype_out is not None or not (to_tuple or to_list):
+            raise _object_array_error(arr)
+        listed: object = np.full(arr_out.shape, arr, dtype=object).tolist()
+        return cast('_AnyArrayOut', _to_tuple(listed) if to_tuple else listed)
     if dtype_out is not None:
         # Copy was done earlier, so don't do it again here
         arr_out = _astype(arr_out, dtype_out)
