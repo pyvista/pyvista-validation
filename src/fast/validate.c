@@ -56,84 +56,6 @@ enum {
 static params ARRAY_PARAMS = {ARRAY_NAMES, NULL, A_COUNT, 1, 1};
 static PyObject *THREE_BY_THREE, *TRANSFORM_SHAPES;
 
-/* ---- Small input ------------------------------------------------------------------------ */
-
-#define SMALL 16
-
-/* A Python float or int, or a flat tuple or list of them, read without building an array. */
-typedef struct {
-    npy_intp n;         /* how many elements */
-    int ndim;           /* 0 for a number, 1 for a sequence */
-    int integer;        /* whether every element is an int, as NumPy types the array */
-    double d[SMALL];    /* the elements as float64 */
-    npy_int64 i[SMALL]; /* the elements as int64, when every one is an int */
-} small;
-
-/* The type NumPy gives an array of Python ints and whether it is 32 bits wide, set once at
- * import. */
-static int default_int, default_int_is_narrow;
-
-/* Ask NumPy for the type of an array of Python ints. */
-static int find_default_int(void)
-{
-    PyObject *zero = PyLong_FromLong(0);
-    PyObject *array = zero == NULL ? NULL : PyArray_FromAny(zero, NULL, 0, 0, 0, NULL);
-    Py_XDECREF(zero);
-    if (array == NULL) {
-        return -1;
-    }
-    default_int = PyArray_TYPE((PyArrayObject *)array);
-    default_int_is_narrow = PyArray_ITEMSIZE((PyArrayObject *)array) == 4;
-    Py_DECREF(array);
-    return 0;
-}
-
-/* Read one element. 0 for anything but an exact float or an exact int that fits int64. */
-static int read_small_item(PyObject *item, small *s, npy_intp k)
-{
-    if (PyFloat_CheckExact(item)) {
-        s->d[k] = PyFloat_AsDouble(item);
-        s->integer = 0;
-        return 1;
-    }
-    if (!PyLong_CheckExact(item)) {
-        return 0;
-    }
-    int overflow;
-    long long value = PyLong_AsLongLongAndOverflow(item, &overflow);
-    if (overflow != 0) {
-        return 0;
-    }
-    s->i[k] = value;
-    s->d[k] = (double)value;
-    return 1;
-}
-
-/* Read `obj` into `s`. 0 when it is not small input, which then goes through NumPy. */
-static int read_small(PyObject *obj, small *s)
-{
-    s->integer = 1;
-    if (PyTuple_CheckExact(obj) || PyList_CheckExact(obj)) {
-        int is_tuple = PyTuple_CheckExact(obj);
-        Py_ssize_t n = is_tuple ? PyTuple_Size(obj) : PyList_Size(obj);
-        if (n < 1 || n > SMALL) {
-            return 0;
-        }
-        for (Py_ssize_t k = 0; k < n; k++) {
-            PyObject *item = is_tuple ? PyTuple_GetItem(obj, k) : PyList_GetItem(obj, k);
-            if (!read_small_item(item, s, k)) {
-                return 0;
-            }
-        }
-        s->n = n;
-        s->ndim = 1;
-        return 1;
-    }
-    s->n = 1;
-    s->ndim = 0;
-    return read_small_item(obj, s, 0);
-}
-
 /* The array NumPy makes of small input: a new reference, or NULL with no error set. */
 static PyObject *small_array(const small *s)
 {
@@ -893,6 +815,23 @@ static PyObject *pad_to_4x4(PyObject *matrix)
     PyObject *padded = PyArray_ZEROS(2, dims, type, 0);
     if (padded == NULL) {
         return NULL;
+    }
+    if ((type == NPY_DOUBLE || type == NPY_FLOAT) && PyArray_TYPE((PyArrayObject *)matrix) == type &&
+        PyArray_ISCARRAY_RO((PyArrayObject *)matrix)) {
+        /* Rows of the common float types are copied in place */
+        size_t itemsize = (size_t)PyArray_ITEMSIZE((PyArrayObject *)matrix);
+        const char *from = PyArray_BYTES((PyArrayObject *)matrix);
+        char *to = PyArray_BYTES((PyArrayObject *)padded);
+        for (int row = 0; row < 3; row++) {
+            memcpy(to + (size_t)row * 4 * itemsize, from + (size_t)row * 3 * itemsize, 3 * itemsize);
+        }
+        if (type == NPY_DOUBLE) {
+            ((npy_double *)to)[15] = 1.0;
+        }
+        else {
+            ((npy_float *)to)[15] = 1.0f;
+        }
+        return padded;
     }
     PyObject *stop = PyLong_FromLong(3);
     PyObject *corner = stop == NULL ? NULL : PySlice_New(NULL, stop, NULL);
