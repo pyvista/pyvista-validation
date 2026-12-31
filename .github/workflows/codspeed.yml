@@ -22,7 +22,7 @@ jobs:
       id-token: write   # OIDC authentication with CodSpeed
     env:
       PYVISTA_OFF_SCREEN: 'true'
-      PYVISTA_REF: main   # the PyVista ref the PyVista benchmarks run against
+      PYVISTA_REF: 70c4ea6a3b87a5d341221df3d9de508c93727911   # a fixed PyVista commit, so its changes never move the results
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
       with:
@@ -33,11 +33,9 @@ jobs:
         enable-cache: false
     - run: sudo apt-get update && sudo apt-get install --yes libgl1 libxrender1
     - run: uv sync --no-default-groups --group benchmark --extra all --python 3.14
-    - name: Clone PyVista
-      run: git clone --depth=1 --branch "$PYVISTA_REF" --single-branch https://github.com/pyvista/pyvista.git "${{ runner.temp }}/pyvista"
     - name: Install PyVista, with this checkout overriding its validation pin
       run: |
-        uv pip install --editable "${{ runner.temp }}/pyvista"
+        uv pip install "pyvista @ git+https://github.com/pyvista/pyvista@$PYVISTA_REF"
         uv pip install --editable '.[all]'
     - name: Confirm the local checkout is the installed pyvista-validation
       run: uv run --no-sync python -c "import os, pyvista_validation; f = pyvista_validation.__file__; print(f); assert f.startswith(os.environ['GITHUB_WORKSPACE'])"

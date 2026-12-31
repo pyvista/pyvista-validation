@@ -125,7 +125,12 @@ def fmt(value: float) -> str:
 
 def main() -> None:
     """Run the benchmark and print or save the results."""
-    parser = argparse.ArgumentParser(description=__doc__)
+    run(CASES, __doc__)
+
+
+def run(cases: dict[str, tuple], description: str | None) -> None:
+    """Time the cases and print or save the results."""
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument('--json', type=Path, help='write the timings to this file')
     parser.add_argument('--compare', type=Path, help='print a table of deltas against this file')
     parser.add_argument('--only', help='substring filter on the case names')
@@ -133,7 +138,7 @@ def main() -> None:
 
     results = {
         name: measure(*case)
-        for name, case in CASES.items()
+        for name, case in cases.items()
         if options.only is None or options.only in name
     }
     if options.json:
