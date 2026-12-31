@@ -2839,3 +2839,18 @@ def test_integers_beyond_one_integer_dtype_as_an_array():
     exact = validate_array([2**63 + 1, 5], dtype_out=np.uint64, reshape_to=(2, 1))
     assert exact.dtype == np.uint64
     assert exact.tolist() == [[2**63 + 1], [5]]
+
+
+def test_integer_dtype_out_checks_arrays_of_any_size():
+    many = np.arange(100.0)
+    assert validate_array(many, dtype_out=np.int8).dtype == np.int8
+    with pytest.raises(ValueError, match='less than or equal to 127 to have dtype int8'):
+        validate_array(many + 100, dtype_out=np.int8)
+    with pytest.raises(ValueError, match='must not be NaN to have dtype int8'):
+        validate_array(np.append(many, np.nan), dtype_out=np.int8, must_be_finite=False)
+    assert validate_array(np.arange(100), dtype_out=np.int8).dtype == np.int8
+
+
+def test_empty_nested_sequence_as_a_list():
+    assert validate_array([[]], to_list=True) == [[]]
+    assert validate_array([[]], dtype_out=int).shape == (1, 0)

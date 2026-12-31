@@ -13,6 +13,7 @@ A ``validate`` function typically:
 
 from __future__ import annotations
 
+import functools
 import inspect
 import itertools
 import math
@@ -841,16 +842,29 @@ def validate_array(
             raise _object_array_error(arr)
         listed: object = np.full(arr_out.shape, arr, dtype=object).tolist()
         return cast('_AnyArrayOut', _to_tuple(listed) if to_tuple else listed)
-    exact = None if dtype_out is float else _exact_integers(arr, arr_out)
+    integer_out = dtype_out is int or (
+        dtype_out is not None and dtype_out is not float and _dtype_of(dtype_out).kind in 'iu'
+    )
+    exact = None
+    # Only a sequence that starts with an integer can hold integers NumPy read as floats
+    if (
+        (to_tuple or to_list if dtype_out is None else integer_out)
+        and isinstance(arr, (list, tuple))
+        and arr
+        and type(arr[0]) is not float
+        and arr_out.dtype == np.float64
+    ):
+        exact = _exact_integers(arr, arr_out)
     if exact is not None and (to_tuple or to_list) and (dtype_out is None or dtype_out is int):
         return cast('_AnyArrayOut', _to_tuple(exact) if to_tuple else exact)
-    if exact is not None and dtype_out is not None and _issubdtype(dtype_out, np.integer):
+    if exact is not None and dtype_out is not None and integer_out:
         arr_out = _integer_array(exact, dtype_out, name)
     # A list or tuple of an unsigned array already holds Python ints
     elif dtype_out is not None and not (
         dtype_out is int and arr_out.dtype.kind == 'u' and (to_tuple or to_list)
     ):
-        _check_integer_fits(arr_out, dtype_out, name)
+        if integer_out:
+            _check_integer_fits(arr_out, dtype_out, name)
         # Copy was done earlier, so don't do it again here
         arr_out = _astype(arr_out, dtype_out)
     if to_tuple:
@@ -2215,33 +2229,44 @@ def _integer_min(dtype: _DTypeLike, /) -> int:
 
 
 def _check_integer_fits(
-    array: npt.NDArray[np.generic[object]], dtype: _DTypeLike, name: str, /
+    array: npt.NDArray[np.generic[object]],
+    dtype: _DTypeLike,
+    name: str,
+    /,
 ) -> None:
     """Raise if a real array holds a value that an integer ``dtype`` cannot."""
     out = _dtype_of(dtype)
-    if out.kind not in 'iu' or array.dtype.kind not in 'iuf' or not array.size:
+    source = array.dtype
+    if out.kind not in 'iu' or source == out or source.kind not in 'iuf' or not array.size:
         return
-    if array.dtype.kind != 'f' and _holds(out, array.dtype):
-        return
+    lowest, highest = _integer_limits(out)
+    if source.kind != 'f':
+        smallest, largest = _integer_limits(source)
+        if lowest <= smallest and largest <= highest:
+            return
     if isinstance(array, np.ma.MaskedArray) and not array.count():
         return
-    low, high = _extremes(array)
+    low, high = _span(array)
+    # A float is cut toward zero, so anything inside the next integers fits
+    if lowest - 1 < low <= high < highest + 1:
+        return
     if math.isnan(low):
         msg = f'{name} values must not be NaN to have dtype {out.name}.'
         raise ValueError(msg)
-    _check_within(low, high, out, name)
+    _check_within(_truncated(low), _truncated(high), out, name)
 
 
-def _holds(out: np.dtype[np.generic[object]], dtype: np.dtype[np.generic[object]], /) -> bool:
-    """Return whether one integer dtype holds every value of another."""
-    return _integer_min(out) <= _integer_min(dtype) and _integer_max(dtype) <= _integer_max(out)
+@functools.cache
+def _integer_limits(dtype: np.dtype[np.generic[object]], /) -> tuple[int, int]:
+    """Return the smallest and largest value an integer dtype holds."""
+    return _integer_min(dtype), _integer_max(dtype)
 
 
 def _check_within(
     low: float, high: float, out: np.dtype[np.generic[object]], name: str, /
 ) -> None:
     """Raise if the smallest or largest value is beyond what an integer dtype holds."""
-    lowest, highest = _integer_min(out), _integer_max(out)
+    lowest, highest = _integer_limits(out)
     if low < lowest or high > highest:
         limit = (
             f'greater than or equal to {lowest}'
@@ -2260,13 +2285,19 @@ def _integer_array(exact: object, dtype: _DTypeLike, name: str, /) -> npt.NDArra
     return cast('npt.NDArray[_AnyScalar]', np.array(exact, dtype=out))
 
 
-def _extremes(array: npt.NDArray[np.generic[object]], /) -> tuple[float, float]:
-    """Return the smallest and largest element as the Python numbers an integer cast gives."""
+# The most elements whose extremes are quicker to find in Python than with NumPy.
+_FEW = 32
+
+
+def _span(array: npt.NDArray[np.generic[object]], /) -> tuple[float, float]:
+    """Return the smallest and largest element of a real array, NaN for both if it holds one."""
     numbers = cast('npt.NDArray[np.float64]', array)
-    low, high = np.min(numbers), np.max(numbers)
-    if array.dtype.kind != 'f':
-        return int(low), int(high)
-    return _truncated(float(low)), _truncated(float(high))
+    if array.size <= _FEW and type(array) is np.ndarray:
+        values = numbers.ravel().tolist()
+        if math.isnan(sum(values)) and any(math.isnan(value) for value in values):
+            return math.nan, math.nan
+        return min(values), max(values)
+    return np.min(numbers).item(), np.max(numbers).item()
 
 
 def _truncated(number: float, /) -> float:
@@ -2276,10 +2307,10 @@ def _truncated(number: float, /) -> float:
 
 def _exact_integers(arr: object, array: npt.NDArray[np.generic[object]], /) -> object:
     """Return nested lists of the integers of a sequence that NumPy read as floats, or None."""
-    if array.dtype != np.float64 or not isinstance(arr, (list, tuple)) or not array.size:
+    if not array.size:
         return None
-    largest = float(np.max(np.abs(cast('npt.NDArray[np.float64]', array))))
-    if not largest >= _FIRST_BEYOND_INT64:
+    low, high = _span(array)
+    if -_FIRST_BEYOND_INT64 < low <= high < _FIRST_BEYOND_INT64 or math.isnan(low):
         return None
     items: npt.NDArray[np.generic[object]] = np.asarray(arr, dtype=object)
     flat = items.ravel().tolist()
