@@ -2485,6 +2485,50 @@ def test_check_unique_equal_nan_keeps_other_duplicates():
         check_unique([1.0, np.nan, 1.0], equal_nan=False)
 
 
+def _unique_cases():
+    """Return arrays of many dtypes, with and without duplicates and NaN."""
+    rng = np.random.default_rng(0)
+    distinct = rng.permutation(12)
+    repeated = rng.integers(0, 4, 12)
+    cases = {}
+    for label, values in (('distinct', distinct), ('repeated', repeated)):
+        for dtype in ('int8', 'uint64', 'float16', 'float64', 'complex128', 'U3', 'S3', '>i4'):
+            cases[f'{label}-{dtype}'] = values.astype(dtype)
+        cases[f'{label}-bool'] = values[:2].astype(bool)
+        cases[f'{label}-2d'] = values.reshape(3, 4).astype(float)
+        if hasattr(np.dtypes, 'StringDType'):
+            cases[f'{label}-StringDType'] = values.astype(str).astype(np.dtypes.StringDType())
+        for dtype in ('float32', 'complex64'):
+            one_nan = values.astype(dtype)
+            one_nan[0] = np.nan
+            two_nan = one_nan.copy()
+            two_nan[-1] = np.nan
+            cases[f'{label}-{dtype}-one-nan'] = one_nan
+            cases[f'{label}-{dtype}-two-nan'] = two_nan
+    cases['distinct-words'] = np.array(['ab', 'a', 'b', 'abc', ''])
+    cases['repeated-words'] = np.array(['ab', 'a', 'b', 'abc', 'a'])
+    cases['signed-zeros'] = np.array([0.0, -0.0])
+    cases['infinities'] = np.array([np.inf, -np.inf, np.inf])
+    cases['empty'] = np.array([])
+    cases['empty-str'] = np.array([], dtype='U1')
+    cases['scalar'] = np.array(1.5)
+    return cases
+
+
+_UNIQUE_CASES = _unique_cases()
+
+
+@pytest.mark.parametrize('equal_nan', [True, False])
+@pytest.mark.parametrize('array', _UNIQUE_CASES.values(), ids=_UNIQUE_CASES)
+def test_check_unique_matches_numpy_unique(array, equal_nan):
+    duplicated = np.unique(array, equal_nan=equal_nan).size != array.size
+    if duplicated:
+        with pytest.raises(ValueError, match='must not contain duplicate values'):
+            check_unique(array, equal_nan=equal_nan)
+    else:
+        assert check_unique(array, equal_nan=equal_nan) is array
+
+
 def test_validate_array_must_be_unique():
     assert validate_array([3.0, 1.0, 2.0], must_be_unique=True).tolist() == [3.0, 1.0, 2.0]
     assert validate_arrayN((0, 1, 2), must_be_unique=True, to_tuple=True) == (0, 1, 2)
