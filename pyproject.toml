@@ -12,7 +12,7 @@ dev = [
   'pytest-cov',
   'scipy-stubs',
   'ty==1.5.0',
-  'type-assert==0.6.0',
+  'type-assert==0.8.1',
 ]
 docs = [
   'numpydoc==1.11.0',
@@ -99,6 +99,8 @@ testpaths = 'tests'
 
 [tool.type-assert]
 cases = 'tests/typing/cases'
+checkers = ['mypy', 'ty']
+ty-imports = ['from ty_extensions import Intersection']
 
 [tool.ruff]
 indent-width = 4

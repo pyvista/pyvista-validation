@@ -18,6 +18,11 @@ if TYPE_CHECKING:
 _NumberOut = bool | int | float | npt.NDArray[_Scalar]
 
 
+def true() -> np.bool_:
+    """Return a NumPy bool no type checker can narrow to a literal."""
+    return np.bool_(True)
+
+
 def flag() -> bool:
     """Return a bool no type checker can narrow to a literal."""
     return False
@@ -72,7 +77,7 @@ assert_types(validate_number(1, dtype_out=float), float)
 assert_types(validate_number(1, dtype_out='float32'), bool | int | float)
 assert_types(validate_number(np.float32(1.5), to_list=False), npt.NDArray[np.float32])
 assert_types(
-    validate_number(np.bool_(bool(1)), must_be_real=False, to_list=False),
+    validate_number(true(), must_be_real=False, to_list=False),
     npt.NDArray[np.bool_],
 )
 assert_types(validate_number(True, must_be_real=False, to_list=False), npt.NDArray[np.bool_])

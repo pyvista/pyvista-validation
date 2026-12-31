@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 from type_assert import assert_types
+from type_assert import expect
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -102,18 +104,12 @@ assert_types(validate_array(float32_matrix()), npt.NDArray[np.float32])
 assert_types(validate_array(floating_matrix(), to_list=True), _ToListFloat)
 
 
-def integer_array_or_list() -> npt.NDArray[np.intp] | list[int]:
-    """Return a value typed as a union of two integer array-likes."""
-    return [1, 2]
-
-
 def index_like() -> int | VectorLikeInt | VectorLikeBool:
     """Return a value typed as an index or a mask."""
     return [1, 2]
 
 
-# A union of integer array-likes keeps an integer dtype, and one admitting booleans adds only bool.
-assert_types(validate_array(integer_array_or_list()), npt.NDArray[np.integer])
+# A union of integer array-likes that admits booleans adds only bool to the integer dtype.
 assert_types(validate_array(index_like(), must_be_real=False), npt.NDArray[np.integer | np.bool_])
 
 
@@ -148,4 +144,16 @@ assert_types(
 assert_types(
     validate_array(any_array_like(), must_have_ndim=1, to_tuple=True),
     tuple[bool, ...] | tuple[int, ...] | tuple[float, ...],
+)
+
+
+def integer_array_or_list() -> npt.NDArray[np.intp] | list[int]:
+    """Return a value typed as a union of two integer array-likes."""
+    return [1, 2]
+
+
+# A union of integer array-likes keeps an integer dtype, which ty does not infer.
+assert_types(
+    validate_array(integer_array_or_list()),
+    expect(mypy=npt.NDArray[np.integer], ty=Any),
 )
