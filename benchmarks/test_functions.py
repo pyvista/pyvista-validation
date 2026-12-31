@@ -1,17 +1,12 @@
-"""Time every public function on typical small input and, where it matters, on large arrays.
-
-Run ``python benchmarks/bench.py --json before.json`` on one revision and
-``python benchmarks/bench.py --compare before.json`` on another to get a table of deltas.
-"""
+"""Benchmark every public function on typical small input and on large arrays."""
 
 from __future__ import annotations
 
-import argparse
-import json
-from pathlib import Path
-import timeit
+from functools import partial
 
+from helpers import ids
 import numpy as np
+import pytest
 
 import pyvista_validation as pv
 
@@ -111,45 +106,8 @@ else:
     CASES['validate_rotation Rotation'] = (pv.validate_rotation, (Rotation.identity(),), {})
 
 
-def measure(function, args, kwargs, *, repeat: int = 7) -> float:
-    """Return the best per-call time in microseconds."""
-    timer = timeit.Timer(lambda: function(*args, **kwargs))
-    number, _ = timer.autorange()
-    return min(timer.repeat(repeat, number)) / number * 1e6
-
-
-def fmt(value: float) -> str:
-    """Format microseconds with a sensible number of digits."""
-    return f'{value:.2f}' if value < 100 else f'{value:.0f}'
-
-
-def main() -> None:
-    """Run the benchmark and print or save the results."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--json', type=Path, help='write the timings to this file')
-    parser.add_argument('--compare', type=Path, help='print a table of deltas against this file')
-    parser.add_argument('--only', help='substring filter on the case names')
-    options = parser.parse_args()
-
-    results = {
-        name: measure(*case)
-        for name, case in CASES.items()
-        if options.only is None or options.only in name
-    }
-    if options.json:
-        options.json.write_text(json.dumps(results, indent=1))
-    if options.compare:
-        before = json.loads(options.compare.read_text())
-        print('| Call | Before (µs) | After (µs) | Speedup |')
-        print('| --- | ---: | ---: | ---: |')
-        for name, after in results.items():
-            if name in before:
-                speedup = f'{before[name] / after:.1f}x'
-                print(f'| `{name}` | {fmt(before[name])} | {fmt(after)} | {speedup} |')
-    else:
-        for name, value in results.items():
-            print(f'{name:40s} {fmt(value):>8s} µs')
-
-
-if __name__ == '__main__':
-    main()
+@pytest.mark.parametrize('case', CASES.values(), ids=ids(CASES))
+def test_function(benchmark, case) -> None:
+    """Time one public function."""
+    function, args, kwargs = case
+    benchmark(partial(function, *args, **kwargs))
