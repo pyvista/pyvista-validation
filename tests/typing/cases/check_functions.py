@@ -32,6 +32,7 @@ from pyvista_validation import check_sorted
 from pyvista_validation import check_string
 from pyvista_validation import check_subdtype
 from pyvista_validation import check_type
+from pyvista_validation import check_unique
 from pyvista_validation._typing import _AnyDType
 from pyvista_validation._typing import _Array0D
 from pyvista_validation._typing import _Array1D
@@ -110,6 +111,10 @@ assert_types(check_sorted(MATRIX, axis=0), npt.NDArray[np.int64])
 assert_types(check_sorted([2, 1], ascending=False, strict=True), list[int])
 assert_types(check_sorted(TEXT), npt.NDArray[np.str_])
 assert_types(check_sorted(['a', 'b']), list[str])
+assert_types(check_unique([1, 2]), list[int])
+assert_types(check_unique([1.0, 2.0], equal_nan=False), list[float])
+assert_types(check_unique(MATRIX), npt.NDArray[np.int64])
+assert_types(check_unique(TEXT), npt.NDArray[np.str_])
 assert_types(check_finite(1.0), float)
 assert_types(check_finite(ONES), npt.NDArray[np.float64])
 assert_types(check_integer([1.0, 2.0]), list[float])
