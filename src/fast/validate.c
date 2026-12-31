@@ -349,6 +349,11 @@ static PyObject *array_core(PyObject *const *a)
     }
     if (to_tuple_ || to_list_) {
         /* The list of a one-dimensional array holds no lists to convert in turn */
+        PyObject *direct = flat_sequence(array, to_tuple_);
+        if (direct != NULL) {
+            Py_DECREF(out);
+            return direct;
+        }
         int flat = PyArray_CheckExact(array) && PyArray_NDIM(array) == 1;
         PyObject *list = to_list(array);
         Py_DECREF(out);

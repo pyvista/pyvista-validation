@@ -735,3 +735,34 @@ def test_3x3_padded_to_4x4_agrees(dtype, order, pure):
     result = pyvista_validation.validate_transform4x4(matrix)
     assert layout(result) == layout(pure.validate_transform4x4(matrix))
     assert not np.shares_memory(result, matrix)
+
+
+SEQUENCE_ARRAYS = {
+    'float64': np.array([1.0, 2.0, 3.0]),
+    'int64': np.array([1, 2, 3], dtype=np.int64),
+    'int32': np.array([1, 2, 3], dtype=np.int32),
+    'uint64': np.array([1, 2, 2**63], dtype=np.uint64),
+    'float32': np.array([1.0, 2.0, 3.0], dtype=np.float32),
+    'big-endian': np.array([1.0, 2.0, 3.0], dtype='>f8'),
+    'strided': np.arange(6.0)[::2],
+    'reversed': np.arange(3)[::-1],
+    'read-only': np.broadcast_to(np.float64(1.5), (3,)),
+    'nan': np.array([np.nan, np.inf, -0.0]),
+    'empty': np.array([]),
+    '2-d': np.arange(6.0).reshape(2, 3),
+    '0-d': np.array(1.5),
+    'subclass': NdarraySubclass([1.0, 2.0, 3.0]),
+}
+
+
+@pytest.mark.parametrize('array', SEQUENCE_ARRAYS.values(), ids=SEQUENCE_ARRAYS)
+@pytest.mark.parametrize('dtype_out', [None, float, int, np.float64, np.float32])
+def test_array_as_a_sequence_agrees(array, dtype_out, pure):
+    for kwargs in ({'to_tuple': True}, {'to_list': True}, {}):
+        if dtype_out is not None:
+            kwargs['dtype_out'] = dtype_out
+        assert_same(pyvista_validation.validate_array, pure.validate_array, array, **kwargs)
+        expected = outcome(pure.validate_array, array, **kwargs)
+        actual = outcome(pyvista_validation.validate_array, array, **kwargs)
+        if expected[0] == 'returned' and isinstance(expected[1], np.ndarray):
+            assert (actual[1] is array) == (expected[1] is array)
