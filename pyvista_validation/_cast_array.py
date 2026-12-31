@@ -213,7 +213,8 @@ def _cast_to_numpy(
         msg = f'Input cannot be cast as {np.ndarray}.'
         raise ValueError(msg) from e
     if _is_huge_int(arr) and out.dtype.kind == 'O':
-        out = _float_array(cast('int', arr), out)
+        as_float = _float_array(cast('int', arr))
+        out = out if as_float is None else as_float
     if must_be_real and not issubclass(out.dtype.type, (np.floating, np.integer)):
         msg = f'Array must have real numbers. Got dtype {out.dtype.type}'
         raise TypeError(msg)
@@ -235,12 +236,12 @@ def _is_huge_int(obj: object, /) -> bool:
     return type(obj) is int and not -(2**63) <= obj < 2**64
 
 
-def _float_array(number: int, default: npt.NDArray[_AnyScalar], /) -> npt.NDArray[_AnyScalar]:
-    """Return an integer as a ``float64`` array, or ``default`` if it is beyond ``float64``."""
+def _float_array(number: int, /) -> npt.NDArray[np.float64] | None:
+    """Return an integer as a ``float64`` array, or None if it is beyond ``float64``."""
     try:
-        return cast('npt.NDArray[_AnyScalar]', np.asarray(float(number)))
+        return np.asarray(float(number), dtype=np.float64)
     except OverflowError:
-        return default
+        return None
 
 
 def _asarray(
