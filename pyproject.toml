@@ -12,7 +12,7 @@ dev = [
   'pytest-cov',
   'scipy-stubs',
   'ty==1.5.0',
-  'type-assert @ git+https://github.com/pyvista/type-assert@cfd7c1b569a06f16e3f1bb3b6638d79b91aa1c3c',
+  'type-assert==0.8.1',
 ]
 docs = [
   'numpydoc==1.11.0',
