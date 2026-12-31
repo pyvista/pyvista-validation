@@ -6,12 +6,12 @@ requires = ['numpy>=2.0', 'setuptools>=64', 'setuptools_scm>=8']
 coverage = ['coverage[toml]==7.16.2', 'diff-cover==10.6.0']
 dev = [
   'lxml',
-  'mypy<2.5', # 2.5 skips overlap checks past 50 overloads
+  'mypy==2.5.0',
   'pre-commit',
   'pytest',
   'pytest-cov',
   'scipy-stubs',
-  'ty',
+  'ty==1.5.0',
   'type-assert==0.6.0',
 ]
 docs = [
