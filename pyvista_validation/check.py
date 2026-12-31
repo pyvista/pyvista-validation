@@ -1534,7 +1534,7 @@ def _dtype_of(obj: _DTypeLike | _AnyArrayLikeOrScalar, /) -> np.dtype[np.generic
         return np.asanyarray(obj).dtype
 
 
-def _issubdtype(dtype: np.dtype[np.generic[object]], base: _DTypeLike, /) -> bool:
+def _issubdtype(dtype: _DTypeLike, base: _DTypeLike, /) -> bool:
     """Wrap ``np.issubdtype``, whose parameters are typed as ``Any``."""
     return np.issubdtype(dtype, base)
 
