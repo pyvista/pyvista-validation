@@ -646,3 +646,45 @@ def test_large_arrays_agree(dtype, index, pure):
         assert_same(
             pyvista_validation.validate_array, pure.validate_array, array, must_be_finite=True
         )
+
+
+INFINITE_BOUNDS = [
+    [-np.inf, np.inf], [0, np.inf], [-np.inf, 0], [np.inf, np.inf], [-np.inf, -np.inf],
+    [-np.inf, 1.5], [1.5, np.inf],
+]  # fmt: skip
+NOT_A_NUMBER = [
+    np.nan, np.float64(np.nan), (1.0, np.nan), [np.nan], np.array([1.0, np.nan]),
+    np.array([np.nan], dtype=np.float32), np.array([np.nan, 1], dtype=np.float16),
+    np.array([np.nan], dtype=np.longdouble), np.inf, -np.inf, (np.inf, -np.inf), 1.5, (1, 2),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize('bounds', INFINITE_BOUNDS, ids=repr)
+@pytest.mark.parametrize('strict_lower', [False, True])
+@pytest.mark.parametrize('strict_upper', [False, True])
+def test_infinite_bounds_agree(bounds, strict_lower, strict_upper, pure):
+    for value in NOT_A_NUMBER:
+        assert_same(
+            pyvista_validation.check_range, pure.check_range, value, bounds,
+            strict_lower=strict_lower, strict_upper=strict_upper,
+        )  # fmt: skip
+        assert_same(
+            pyvista_validation.validate_array, pure.validate_array, value,
+            must_be_in_range=bounds, strict_lower_bound=strict_lower,
+            strict_upper_bound=strict_upper,
+        )  # fmt: skip
+        for bound in bounds:
+            for name in ('check_greater_than', 'check_less_than'):
+                fast, slow = getattr(pyvista_validation, name), getattr(pure, name)
+                assert_same(fast, slow, value, bound, strict=strict_lower)
+
+
+@pytest.mark.parametrize('dtype', ['>f8', '<f8', '>f4', '>f2', '>i8', '>i4', '<i2', '>u2'])
+@pytest.mark.parametrize('size', [3, 4])
+def test_transforms_agree_on_byte_order(dtype, size, pure):
+    matrix = np.arange(size * size, dtype=dtype).reshape(size, size)
+    names = ['validate_transform4x4'] + ['validate_transform3x3'] * (size == 3)
+    for name in names:
+        fast, slow = getattr(pyvista_validation, name), getattr(pure, name)
+        assert_same(fast, slow, matrix)
+        assert fast(matrix).dtype.byteorder == slow(matrix).dtype.byteorder
