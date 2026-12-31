@@ -2183,14 +2183,12 @@ def _check_unsigned_fits(array: npt.NDArray[Any], dtype: _DTypeLike, name: str, 
     """Raise if an unsigned array holds a value that a signed integer ``dtype`` cannot."""
     if array.dtype.kind != 'u' or not array.size:
         return
-    target = np.dtype(dtype)
-    if target.kind != 'i':
+    out = np.dtype(dtype)
+    if out.kind != 'i':
         return
-    limit = int(np.iinfo(cast('np.dtype[np.signedinteger[Any]]', target)).max)
+    limit = int(np.iinfo(cast('np.dtype[np.signedinteger[Any]]', out)).max)
     if int(array.max()) > limit:
-        msg = (
-            f'{name} values must all be less than or equal to {limit} to have dtype {target.name}.'
-        )
+        msg = f'{name} values must all be less than or equal to {limit} to have dtype {out.name}.'
         raise ValueError(msg)
 
 
