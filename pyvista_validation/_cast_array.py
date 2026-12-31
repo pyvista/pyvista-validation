@@ -212,14 +212,36 @@ def _cast_to_numpy(
     except ValueError as e:
         msg = f'Input cannot be cast as {np.ndarray}.'
         raise ValueError(msg) from e
+    if _is_huge_int(arr) and out.dtype.kind == 'O':
+        as_float = _float_array(cast('int', arr))
+        out = out if as_float is None else as_float
     if must_be_real and not issubclass(out.dtype.type, (np.floating, np.integer)):
         msg = f'Array must have real numbers. Got dtype {out.dtype.type}'
         raise TypeError(msg)
     if out.dtype.kind == 'O':
-        shown = arr.decode(errors='replace') if isinstance(arr, bytes) else arr
-        msg = f'Object arrays are not supported. Got {shown} when casting to a NumPy array.'
-        raise TypeError(msg)
+        raise _object_array_error(arr)
     return out
+
+
+def _object_array_error(arr: object, /) -> TypeError:
+    """Return the error for input that only an object array holds."""
+    shown = arr.decode(errors='replace') if isinstance(arr, bytes) else arr
+    return TypeError(
+        f'Object arrays are not supported. Got {shown} when casting to a NumPy array.'
+    )
+
+
+def _is_huge_int(obj: object, /) -> bool:
+    """Return whether an object is a Python ``int`` that no 64-bit integer holds."""
+    return type(obj) is int and not -(2**63) <= obj < 2**64
+
+
+def _float_array(number: int, /) -> npt.NDArray[np.float64] | None:
+    """Return an integer as a ``float64`` array, or None if it is beyond ``float64``."""
+    try:
+        return np.asarray(float(number), dtype=np.float64)
+    except OverflowError:
+        return None
 
 
 def _asarray(
