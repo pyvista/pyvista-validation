@@ -296,7 +296,7 @@ static PyObject *array_core(PyObject *const *a)
     values_spec spec = {nonnegative, finite, integer, 0, 0};
     small s;
     int is_small = read_small(a[A_ARR], &s);
-    if (is_small && (to_tuple_ || to_list_) && !sorted_ && !GIVEN(a[A_DTYPE])) {
+    if (is_small && (to_tuple_ || to_list_) && !sorted_ && !unique && !GIVEN(a[A_DTYPE])) {
         small scratch = s;
         PyObject *direct = small_core(a, &scratch, &spec, to_tuple_);
         if (direct != NULL || PyErr_Occurred()) {
@@ -370,7 +370,6 @@ static PyObject *array_core(PyObject *const *a)
             same = dims[i] == PyArray_DIM(array, i);
         }
         if (!same) {
-            npy_intp before = PyArray_SIZE(array);
             /* A subclass goes through np.broadcast_to itself, with subok=True */
             PyObject *broadcast =
                 PyArray_CheckExact(array)
@@ -385,10 +384,6 @@ static PyObject *array_core(PyObject *const *a)
             }
             out = broadcast;
             array = (PyArrayObject *)out;
-            /* Broadcasting to more elements repeats them, which Python reports */
-            if (unique && PyArray_SIZE(array) > before) {
-                DECLINE;
-            }
         }
     }
 

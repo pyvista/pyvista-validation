@@ -2529,6 +2529,24 @@ def test_check_unique_matches_numpy_unique(array, equal_nan):
         assert check_unique(array, equal_nan=equal_nan) is array
 
 
+@pytest.mark.parametrize(
+    ('validator', 'value', 'kwargs'),
+    [
+        (validate_array, (1, 2, 2), {'to_tuple': True}),
+        (validate_array, [0.5, 0.5], {'to_list': True}),
+        (validate_array3, 2.5, {'broadcast': True, 'to_tuple': True}),
+        (validate_array, 2.5, {'broadcast_to': (2,), 'dtype_out': int, 'to_list': True}),
+    ],
+)
+def test_must_be_unique_small_input(validator, value, kwargs):
+    with pytest.raises(ValueError, match='must not contain duplicate values'):
+        validator(value, must_be_unique=True, **kwargs)
+
+
+def test_must_be_unique_small_input_passes():
+    assert validate_array((1, 2, 3), must_be_unique=True, to_tuple=True) == (1, 2, 3)
+
+
 def test_validate_array_must_be_unique():
     assert validate_array([3.0, 1.0, 2.0], must_be_unique=True).tolist() == [3.0, 1.0, 2.0]
     assert validate_arrayN((0, 1, 2), must_be_unique=True, to_tuple=True) == (0, 1, 2)
