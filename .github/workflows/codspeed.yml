@@ -16,23 +16,30 @@ permissions:
 
 jobs:
   benchmarks:
-    name: benchmarks (${{ matrix.implementation }})
+    name: benchmarks (${{ matrix.implementation }}, ${{ matrix.shard }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        # One upload for the C fast paths and one for the pure Python implementations.
+        # The C fast paths and the pure Python implementations, each in two uploads.
+        implementation: [c, python]
+        shard: [passing, other]
         include:
         - implementation: c
           accelerate: 'true'
         - implementation: python
           accelerate: 'false'
+        - shard: passing
+          select: test_passing
+        - shard: other
+          select: not test_passing
     permissions:
       contents: read
       id-token: write   # OIDC authentication with CodSpeed
     env:
       PYVISTA_OFF_SCREEN: 'true'
       PYVISTA_VALIDATION_ACCELERATE: ${{ matrix.accelerate }}
+      SELECT: ${{ matrix.select }}
       PYVISTA_REF: 70c4ea6a3b87a5d341221df3d9de508c93727911   # a fixed PyVista commit, so its changes never move the results
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
@@ -55,4 +62,4 @@ jobs:
     - uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16   # v5.8.3
       with:
         mode: simulation
-        run: uv run --no-sync pytest benchmarks --codspeed --no-cov
+        run: uv run --no-sync pytest benchmarks --codspeed --no-cov -k "$SELECT"
