@@ -6,11 +6,12 @@ requires = ['numpy>=2.0', 'setuptools>=64', 'setuptools_scm>=8']
 coverage = ['coverage[toml]==7.16.2', 'diff-cover==10.6.0']
 dev = [
   'lxml',
-  'mypy<2.5', # 2.5 skips overlap checks past 50 overloads
+  'mypy==2.5.0',
   'pre-commit',
   'pytest',
   'pytest-cov',
   'scipy-stubs',
+  'ty==1.5.0',
   'type-assert==0.6.0',
 ]
 docs = [
@@ -87,6 +88,9 @@ enable_error_code = ['ignore-without-code', 'redundant-expr', 'truthy-bool']
 packages = ['pyvista_validation']
 strict = true
 warn_unreachable = true
+
+[tool.ty.terminal]
+error-on-warning = true
 
 [tool.pytest.ini_options]
 addopts = '--cov=pyvista_validation --cov-fail-under=95'
