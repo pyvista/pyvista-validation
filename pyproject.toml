@@ -12,7 +12,7 @@ dev = [
   'pytest-cov',
   'scipy-stubs',
   'ty==1.5.0',
-  'type-assert @ git+https://github.com/pyvista/type-assert@feat/per-checker-expectations',
+  'type-assert @ git+https://github.com/pyvista/type-assert@cfd7c1b569a06f16e3f1bb3b6638d79b91aa1c3c',
 ]
 docs = [
   'numpydoc==1.11.0',
@@ -100,6 +100,7 @@ testpaths = 'tests'
 [tool.type-assert]
 cases = 'tests/typing/cases'
 checkers = ['mypy', 'ty']
+ty-imports = ['from ty_extensions import Intersection']
 
 [tool.ruff]
 indent-width = 4

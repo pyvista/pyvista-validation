@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Iterable
 from collections.abc import Sequence
 import numbers
-from typing import TYPE_CHECKING
 from typing import Any
 from typing import Never
 from typing import cast
@@ -58,9 +57,6 @@ from pyvista_validation.check import _shape_of
 from pyvista_validation.check import _union_members
 from pyvista_validation.check import _validate_real_value
 from pyvista_validation.check import _validate_shape_value
-
-if TYPE_CHECKING:
-    from ty_extensions import Intersection  # type: ignore[import-not-found]  # noqa: F401
 
 # Declared rather than inferred, so a case reads the array type it names.
 ONES: npt.NDArray[np.float64] = np.ones(2)
