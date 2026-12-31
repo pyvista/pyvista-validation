@@ -711,7 +711,10 @@ def validate_array(
 
     dtype_out : DTypeLike, optional
         Set the data-type of the returned array. By default, the
-        ``dtype`` is inferred from the input data.
+        ``dtype`` is inferred from the input data. Unsigned values that a
+        signed integer type cannot hold raise a ``ValueError``. With the
+        builtin ``int`` and ``to_list`` or ``to_tuple``, integers beyond 64
+        bits are returned unchanged.
 
     as_any : bool, default: True
         Allow subclasses of ``np.ndarray`` to pass through. Otherwise, a
@@ -827,11 +830,15 @@ def validate_array(
     # Process output
     if _is_huge_int(arr) and (dtype_out is None or not np.issubdtype(dtype_out, np.floating)):
         # No integer array holds the value: only a list or tuple returns it unchanged
-        if dtype_out is not None or not (to_tuple or to_list):
+        if not (dtype_out is None or dtype_out is int) or not (to_tuple or to_list):
             raise _object_array_error(arr)
         listed: object = np.full(arr_out.shape, arr, dtype=object).tolist()
         return cast('_AnyArrayOut', _to_tuple(listed) if to_tuple else listed)
-    if dtype_out is not None:
+    # A list or tuple of an unsigned array already holds Python ints
+    if dtype_out is not None and not (
+        dtype_out is int and arr_out.dtype.kind == 'u' and (to_tuple or to_list)
+    ):
+        _check_unsigned_fits(arr_out, dtype_out, name)
         # Copy was done earlier, so don't do it again here
         arr_out = _astype(arr_out, dtype_out)
     if to_tuple:
@@ -1387,23 +1394,23 @@ def validate_number(
 
 # fmt: off
 @overload
-def validate_data_range(rng: npt.NDArray[np.bool_] | Sequence[bool] | Sequence[npt.NDArray[np.bool_]] | Sequence[Sequence[npt.NDArray[np.bool_]]], /, *, dtype_out: None = None, must_be_real: Literal[False], to_tuple: Literal[True] = True, **kwargs: Unpack[_DataRangeKwargs]) -> tuple[bool, bool]: ...
+def validate_data_range(rng: npt.NDArray[np.bool_] | Sequence[bool] | Sequence[npt.NDArray[np.bool_]] | Sequence[Sequence[npt.NDArray[np.bool_]]], /, *, dtype_out: None = None, must_be_real: Literal[False], to_list: Literal[False] = False, to_tuple: Literal[True] = True, **kwargs: Unpack[_DataRangeKwargs]) -> tuple[bool, bool]: ...
 @overload
-def validate_data_range(rng: npt.NDArray[_Integer] | Sequence[int] | Sequence[npt.NDArray[_Integer]] | Sequence[Sequence[npt.NDArray[_Integer]]], /, *, dtype_out: None = None, must_be_real: bool = ..., to_tuple: Literal[True] = True, **kwargs: Unpack[_DataRangeKwargs]) -> tuple[int, int]: ...
+def validate_data_range(rng: npt.NDArray[_Integer] | Sequence[int] | Sequence[npt.NDArray[_Integer]] | Sequence[Sequence[npt.NDArray[_Integer]]], /, *, dtype_out: None = None, must_be_real: bool = ..., to_list: Literal[False] = False, to_tuple: Literal[True] = True, **kwargs: Unpack[_DataRangeKwargs]) -> tuple[int, int]: ...
 @overload
-def validate_data_range(rng: npt.NDArray[_Floating] | Sequence[float] | Sequence[npt.NDArray[_Floating]] | Sequence[Sequence[npt.NDArray[_Floating]]], /, *, dtype_out: None = None, must_be_real: bool = ..., to_tuple: Literal[True] = True, **kwargs: Unpack[_DataRangeKwargs]) -> tuple[float, float]: ...
+def validate_data_range(rng: npt.NDArray[_Floating] | Sequence[float] | Sequence[npt.NDArray[_Floating]] | Sequence[Sequence[npt.NDArray[_Floating]]], /, *, dtype_out: None = None, must_be_real: bool = ..., to_list: Literal[False] = False, to_tuple: Literal[True] = True, **kwargs: Unpack[_DataRangeKwargs]) -> tuple[float, float]: ...
 @overload
-def validate_data_range(rng: npt.NDArray[np.str_] | Sequence[str] | Sequence[npt.NDArray[np.str_]] | Sequence[Sequence[npt.NDArray[np.str_]]], /, *, dtype_out: None = None, must_be_real: Literal[False], to_tuple: Literal[True] = True, **kwargs: Unpack[_DataRangeKwargs]) -> tuple[str, str]: ...
+def validate_data_range(rng: npt.NDArray[np.str_] | Sequence[str] | Sequence[npt.NDArray[np.str_]] | Sequence[Sequence[npt.NDArray[np.str_]]], /, *, dtype_out: None = None, must_be_real: Literal[False], to_list: Literal[False] = False, to_tuple: Literal[True] = True, **kwargs: Unpack[_DataRangeKwargs]) -> tuple[str, str]: ...
 @overload
-def validate_data_range(rng: VectorLikeFloat, /, *, dtype_out: type[bool | np.bool_], must_be_real: bool = ..., to_tuple: Literal[True] = True, **kwargs: Unpack[_DataRangeKwargs]) -> tuple[bool, bool]: ...
+def validate_data_range(rng: VectorLikeFloat, /, *, dtype_out: type[bool | np.bool_], must_be_real: bool = ..., to_list: Literal[False] = False, to_tuple: Literal[True] = True, **kwargs: Unpack[_DataRangeKwargs]) -> tuple[bool, bool]: ...
 @overload
-def validate_data_range(rng: VectorLikeFloat, /, *, dtype_out: type[int | _Integer], must_be_real: bool = ..., to_tuple: Literal[True] = True, **kwargs: Unpack[_DataRangeKwargs]) -> tuple[int, int]: ...
+def validate_data_range(rng: VectorLikeFloat, /, *, dtype_out: type[int | _Integer], must_be_real: bool = ..., to_list: Literal[False] = False, to_tuple: Literal[True] = True, **kwargs: Unpack[_DataRangeKwargs]) -> tuple[int, int]: ...
 @overload
-def validate_data_range(rng: VectorLikeFloat, /, *, dtype_out: type[float | _Floating], must_be_real: bool = ..., to_tuple: Literal[True] = True, **kwargs: Unpack[_DataRangeKwargs]) -> tuple[float, float]: ...
+def validate_data_range(rng: VectorLikeFloat, /, *, dtype_out: type[float | _Floating], must_be_real: bool = ..., to_list: Literal[False] = False, to_tuple: Literal[True] = True, **kwargs: Unpack[_DataRangeKwargs]) -> tuple[float, float]: ...
 @overload
-def validate_data_range(rng: VectorLikeFloat, /, *, dtype_out: _DTypeLike | None = None, must_be_real: bool = ..., to_tuple: Literal[True] = True, **kwargs: Unpack[_DataRangeKwargs]) -> tuple[bool, bool] | tuple[int, int] | tuple[float, float]: ...
+def validate_data_range(rng: VectorLikeFloat, /, *, dtype_out: _DTypeLike | None = None, must_be_real: bool = ..., to_list: Literal[False] = False, to_tuple: Literal[True] = True, **kwargs: Unpack[_DataRangeKwargs]) -> tuple[bool, bool] | tuple[int, int] | tuple[float, float]: ...
 @overload
-def validate_data_range(rng: _AnyArrayLikeOrScalar, /, *, dtype_out: _DTypeLike | None = None, must_be_real: Literal[False], to_tuple: Literal[True] = True, **kwargs: Unpack[_DataRangeKwargs]) -> tuple[bool, bool] | tuple[int, int] | tuple[float, float] | tuple[str, str]: ...  # type: ignore[overload-overlap]
+def validate_data_range(rng: _AnyArrayLikeOrScalar, /, *, dtype_out: _DTypeLike | None = None, must_be_real: Literal[False], to_list: Literal[False] = False, to_tuple: Literal[True] = True, **kwargs: Unpack[_DataRangeKwargs]) -> tuple[bool, bool] | tuple[int, int] | tuple[float, float] | tuple[str, str]: ...  # type: ignore[overload-overlap]
 @overload
 def validate_data_range(rng: npt.NDArray[_NumericT], /, *, dtype_out: None = None, must_be_real: bool = ..., to_list: Literal[False], to_tuple: Literal[False], **kwargs: Unpack[_DataRangeKwargs]) -> _Array1D[_NumericT]: ...  # type: ignore[overload-overlap]
 @overload
@@ -2173,6 +2180,19 @@ def _integer_max(dtype: _DTypeLike, /) -> int:
 def _asarray_any(obj: object, /) -> npt.NDArray[np.generic[object]]:
     """Convert any object to an array, typing what NumPy leaves as ``Any``."""
     return cast('npt.NDArray[np.generic[object]]', np.asarray(obj))
+
+
+def _check_unsigned_fits(array: npt.NDArray[Any], dtype: _DTypeLike, name: str, /) -> None:
+    """Raise if an unsigned array holds a value that a signed integer ``dtype`` cannot."""
+    if array.dtype.kind != 'u' or not array.size:
+        return
+    out = np.dtype(dtype)
+    if out.kind != 'i':
+        return
+    limit = _integer_max(out)
+    if (array > limit).any():
+        msg = f'{name} values must all be less than or equal to {limit} to have dtype {out.name}.'
+        raise ValueError(msg)
 
 
 def _astype(array: npt.NDArray[_AnyScalar], dtype: _DTypeLike, /) -> npt.NDArray[_AnyScalar]:

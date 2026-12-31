@@ -7,10 +7,13 @@ from collections.abc import Sequence
 import numbers
 from typing import Any
 from typing import Never
+from typing import cast
 
 import numpy as np
 import numpy.typing as npt
 from type_assert import assert_types
+from type_assert import error
+from type_assert import expect
 
 from pyvista_validation import check_contains
 from pyvista_validation import check_finite
@@ -34,6 +37,7 @@ from pyvista_validation import check_subdtype
 from pyvista_validation import check_type
 from pyvista_validation import check_unique
 from pyvista_validation._typing import _AnyDType
+from pyvista_validation._typing import _AnyScalar
 from pyvista_validation._typing import _Array0D
 from pyvista_validation._typing import _Array1D
 from pyvista_validation._typing import _Array2D
@@ -65,17 +69,44 @@ TEXT: npt.NDArray[np.str_] = np.array(['a', 'b'])
 ANY_FLOATS: npt.NDArray[Any] = np.ones(2)
 ANY_INTS: npt.NDArray[Any] = np.ones(2, dtype=np.int32)
 ANY_BOOLS: npt.NDArray[Any] = np.ones(2, dtype=bool)
-ANY_INTEGERS: npt.NDArray[np.integer[Any]] = np.ones(2, dtype=np.int32)
-REALS_OR_BOOLS: npt.NDArray[np.floating[Any] | np.integer[Any] | np.bool_] = np.ones((2, 2))
+ANY_INTEGERS = cast('npt.NDArray[np.integer[Any]]', np.ones(2, dtype=np.int32))
+REALS_OR_BOOLS = cast(
+    'npt.NDArray[np.floating[Any] | np.integer[Any] | np.bool_]', np.ones((2, 2))
+)
 # Arrays typed with a union of dtypes.
-SCALAR_DTYPES: npt.NDArray[_Scalar] = np.ones(2, dtype=np.uint8)
-F32_OR_TEXT: npt.NDArray[np.float32] | npt.NDArray[np.str_] = np.ones(2, dtype=np.float32)
-I16_OR_TEXT: npt.NDArray[np.int16] | npt.NDArray[np.str_] = np.ones(2, dtype=np.int16)
+SCALAR_DTYPES = cast('npt.NDArray[_Scalar]', np.ones(2, dtype=np.uint8))
+F32_OR_TEXT = cast('npt.NDArray[np.float32] | npt.NDArray[np.str_]', np.ones(2, dtype=np.float32))
+I16_OR_TEXT = cast('npt.NDArray[np.int16] | npt.NDArray[np.str_]', np.ones(2, dtype=np.int16))
 
 
 def rank() -> int:
     """Return a rank no type checker can narrow to a literal."""
     return 1
+
+
+def integer() -> int:
+    """Return an int no type checker can narrow to a literal."""
+    return 1
+
+
+def real() -> float:
+    """Return a float typed as the annotation ``float``."""
+    return 1.5
+
+
+def text() -> str:
+    """Return a string no type checker can narrow to a literal."""
+    return 'b'
+
+
+def dtype_name() -> str:
+    """Return a dtype name no type checker can narrow to a literal."""
+    return 'f8'
+
+
+def float_type() -> type[float]:
+    """Return the float type as a class no type checker can narrow."""
+    return float
 
 
 def unknown() -> object:
@@ -95,12 +126,12 @@ def unknown_number() -> object:
 
 # The input comes back with its own type.
 assert_types(check_subdtype(ONES, np.floating), npt.NDArray[np.float64])
-assert_types(check_subdtype(float, (np.floating, np.integer)), type[float])
-assert_types(check_subdtype('f8', [np.floating]), str)
+assert_types(check_subdtype(float_type(), (np.floating, np.integer)), type[float])
+assert_types(check_subdtype(dtype_name(), [np.floating]), str)
 assert_types(check_subdtype([1, 2], np.integer), list[int])
 assert_types(check_real([1.0]), list[float])
 assert_types(check_real(ONES), npt.NDArray[np.float64])
-assert_types(check_real(1), int)
+assert_types(check_real(integer()), int)
 assert_types(check_real(TEXT), Never)
 assert_types(check_real(np.ones(2, dtype=bool)), Never)
 assert_types(check_real(['a']), Never)
@@ -115,7 +146,7 @@ assert_types(check_unique([1, 2]), list[int])
 assert_types(check_unique([1.0, 2.0], equal_nan=False), list[float])
 assert_types(check_unique(MATRIX), npt.NDArray[np.int64])
 assert_types(check_unique(TEXT), npt.NDArray[np.str_])
-assert_types(check_finite(1.0), float)
+assert_types(check_finite(real()), float)
 assert_types(check_finite(ONES), npt.NDArray[np.float64])
 assert_types(check_integer([1.0, 2.0]), list[float])
 assert_types(check_integer(INTS, strict=True), npt.NDArray[np.int64])
@@ -129,7 +160,7 @@ assert_types(check_range([1], [0, 2]), list[int])
 assert_types(check_range(ONES, np.array([0.0, 2.0]), strict_lower=True), npt.NDArray[np.float64])
 assert_types(check_shape([1, 2], 2), list[int])
 assert_types(check_shape([1, 2], [(2,), (3,)]), list[int])
-assert_types(check_shape(1, ()), int)
+assert_types(check_shape(integer(), ()), int)
 assert_types(check_shape(TEXT, 2), npt.NDArray[np.str_])
 assert_types(check_ndim([1], 1), list[int])
 assert_types(check_ndim([[1]], [1, 2]), list[list[int]])
@@ -143,8 +174,6 @@ assert_types(check_ndim(CUBE, 3), _Array3D[np.float64])
 assert_types(check_ndim(TEXT, 1), _Array1D[np.str_])
 assert_types(check_ndim(ANY_FLOATS, 1), _Array1D[Any])
 assert_types(check_ndim(np.asarray([1.0]), 1), _Array1D[np.float64])
-# A union of dtypes is narrowed to the rank over every scalar type; _is_ndim keeps the union.
-assert_types(check_ndim(F32_OR_TEXT, 1), _Array1D[_AnyDType])
 # Abstract NumPy dtypes, as the array-like aliases spell them, keep their type.
 assert_types(check_ndim(ANY_INTEGERS, 1), _Array1D[np.integer[Any]])
 assert_types(
@@ -152,26 +181,29 @@ assert_types(
 )
 assert_types(check_ndim(ONES, (1, 2)), npt.NDArray[np.float64])
 assert_types(check_ndim(ONES, rank()), npt.NDArray[np.float64])
-assert_types(check_number(1), int)
-assert_types(check_number(1.5), float)
+assert_types(check_number(integer()), int)
+assert_types(check_number(real()), float)
 assert_types(check_number(np.int32(1)), np.int32)
-assert_types(check_string('a'), str)
+assert_types(check_string(text()), str)
 assert_types(check_sequence([1]), list[int])
-assert_types(check_iterable((1,)), tuple[int])
+assert_types(check_iterable((integer(),)), tuple[int])
 assert_types(check_instance(1, int), int)
 assert_types(check_instance(1, (int, float)), int | float)
-assert_types(check_instance(1, int | float), int)
+assert_types(check_instance(integer(), int | float), int)
 assert_types(check_type(1, int), int)
 assert_types(check_type(1, (int, float)), int | float)
-assert_types(check_type(1, int | float), int)
+assert_types(check_type(integer(), int | float), int)
 assert_types(check_iterable_items([1, 2], int), list[int])
-assert_types(check_iterable_items((1, 2.0), (int, float), allow_subclass=False), tuple[int, float])
-assert_types(check_contains([1, 2], must_contain=1), int)
-assert_types(check_contains('abc', must_contain='b'), str)
+assert_types(
+    check_iterable_items((integer(), real()), (int, float), allow_subclass=False),
+    tuple[int, float],
+)
+assert_types(check_contains([1, 2], must_contain=integer()), int)
+assert_types(check_contains('abc', must_contain=text()), str)
 assert_types(check_length([1, 2], exact_length=2), list[int])
 assert_types(check_length([1, 2], exact_length=[1, 2], min_length=1, max_length=2), list[int])
-assert_types(check_length((1, 2), must_be_1d=True), tuple[int, int])
-assert_types(check_length(1.0, allow_scalar=True), float)
+assert_types(check_length((integer(), integer()), must_be_1d=True), tuple[int, int])
+assert_types(check_length(real(), allow_scalar=True), float)
 assert_types(check_length(SCALAR, allow_scalar=True), npt.NDArray[np.float64])
 
 # An input of unknown type comes back narrowed to what the check established.
@@ -203,26 +235,126 @@ assert_types(_shape_of(['a', 'b']), tuple[int, ...])
 assert_types(_issubdtype(np.dtype('f8'), np.floating), bool)
 assert_types(_union_members(int | float), tuple[type[object], ...])
 
-# The dtype predicates narrow the array they return True for, keeping a dtype it already has.
-assert_types(ANY_FLOATS if _is_floating(ANY_FLOATS) else None, npt.NDArray[_Floating] | None)
-assert_types(ANY_INTS if _is_floating(ANY_INTS) else None, npt.NDArray[_Floating] | None)
-assert_types(F32_OR_TEXT if _is_floating(F32_OR_TEXT) else None, npt.NDArray[np.float32] | None)
-assert_types(ANY_INTS if _is_integer(ANY_INTS) else None, npt.NDArray[_Integer] | None)
+# A dtype predicate narrows an array typed with a union of dtypes to the ones it admits.
 assert_types(SCALAR_DTYPES if _is_integer(SCALAR_DTYPES) else None, npt.NDArray[_Integer] | None)
-assert_types(I16_OR_TEXT if _is_integer(I16_OR_TEXT) else None, npt.NDArray[np.int16] | None)
-assert_types(ANY_INTS if _is_real(ANY_INTS) else None, npt.NDArray[_Real] | None)
-assert_types(ANY_BOOLS if _is_real(ANY_BOOLS) else None, npt.NDArray[_Real] | None)
-assert_types(F32_OR_TEXT if _is_real(F32_OR_TEXT) else None, npt.NDArray[np.float32] | None)
-assert_types(_is_floating(ONES), bool)
 
-# The rank predicate narrows the array it returns True for, keeping its dtype.
-assert_types(SCALAR if _is_ndim(SCALAR, 0) else None, _Array0D[np.float64] | None)
-assert_types(ONES if _is_ndim(ONES, 1) else None, _Array1D[np.float64] | None)
-assert_types(MATRIX if _is_ndim(MATRIX, 2) else None, _Array2D[np.int64] | None)
-assert_types(CUBE if _is_ndim(CUBE, 3) else None, _Array3D[np.float64] | None)
-assert_types(ANY_FLOATS if _is_ndim(ANY_FLOATS, 1) else None, _Array1D[Any] | None)
+# A union of dtypes is narrowed to the rank over every scalar type, which mypy keeps as a union.
+assert_types(check_ndim(F32_OR_TEXT, 1), expect(mypy=_Array1D[_AnyDType], ty=_Array1D[_AnyScalar]))
+
+# The dtype predicates narrow the array they return True for, which ty states as an intersection.
+assert_types(
+    ANY_FLOATS if _is_floating(ANY_FLOATS) else None,
+    expect(
+        mypy=npt.NDArray[_Floating] | None,
+        ty='Intersection[npt.NDArray[Any], npt.NDArray[_Floating]] | None',
+    ),
+)
+assert_types(
+    ANY_INTS if _is_floating(ANY_INTS) else None,
+    expect(
+        mypy=npt.NDArray[_Floating] | None,
+        ty='Intersection[npt.NDArray[Any], npt.NDArray[_Floating]] | None',
+    ),
+)
+assert_types(
+    F32_OR_TEXT if _is_floating(F32_OR_TEXT) else None,
+    expect(
+        mypy=npt.NDArray[np.float32] | None,
+        ty=(
+            'npt.NDArray[np.float32]'
+            ' | Intersection[npt.NDArray[np.str_], npt.NDArray[_Floating]] | None'
+        ),
+    ),
+)
+assert_types(
+    ANY_INTS if _is_integer(ANY_INTS) else None,
+    expect(
+        mypy=npt.NDArray[_Integer] | None,
+        ty='Intersection[npt.NDArray[Any], npt.NDArray[_Integer]] | None',
+    ),
+)
+assert_types(
+    I16_OR_TEXT if _is_integer(I16_OR_TEXT) else None,
+    expect(
+        mypy=npt.NDArray[np.int16] | None,
+        ty=(
+            'npt.NDArray[np.int16]'
+            ' | Intersection[npt.NDArray[np.str_], npt.NDArray[_Integer]] | None'
+        ),
+    ),
+)
+assert_types(
+    ANY_INTS if _is_real(ANY_INTS) else None,
+    expect(
+        mypy=npt.NDArray[_Real] | None,
+        ty='Intersection[npt.NDArray[Any], npt.NDArray[_Real]] | None',
+    ),
+)
+assert_types(
+    ANY_BOOLS if _is_real(ANY_BOOLS) else None,
+    expect(
+        mypy=npt.NDArray[_Real] | None,
+        ty='Intersection[npt.NDArray[Any], npt.NDArray[_Real]] | None',
+    ),
+)
+assert_types(
+    F32_OR_TEXT if _is_real(F32_OR_TEXT) else None,
+    expect(
+        mypy=npt.NDArray[np.float32] | None,
+        ty=(
+            'npt.NDArray[np.float32]'
+            ' | Intersection[npt.NDArray[np.str_], npt.NDArray[_Real]] | None'
+        ),
+    ),
+)
+
+# The rank predicate narrows the array it returns True for, which ty states as an intersection.
+assert_types(
+    SCALAR if _is_ndim(SCALAR, 0) else None,
+    expect(
+        mypy=_Array0D[np.float64] | None,
+        ty='Intersection[npt.NDArray[np.float64], _Array0D[np.float64]] | None',
+    ),
+)
+assert_types(
+    ONES if _is_ndim(ONES, 1) else None,
+    expect(
+        mypy=_Array1D[np.float64] | None,
+        ty='Intersection[npt.NDArray[np.float64], _Array1D[np.float64]] | None',
+    ),
+)
+assert_types(
+    MATRIX if _is_ndim(MATRIX, 2) else None,
+    expect(
+        mypy=_Array2D[np.int64] | None,
+        ty='Intersection[npt.NDArray[np.int64], _Array2D[np.int64]] | None',
+    ),
+)
+assert_types(
+    CUBE if _is_ndim(CUBE, 3) else None,
+    expect(
+        mypy=_Array3D[np.float64] | None,
+        ty='Intersection[npt.NDArray[np.float64], _Array3D[np.float64]] | None',
+    ),
+)
+assert_types(
+    ANY_FLOATS if _is_ndim(ANY_FLOATS, 1) else None,
+    expect(
+        mypy=_Array1D[Any] | None,
+        ty='Intersection[npt.NDArray[Any], _Array1D[Any]] | None',
+    ),
+)
 assert_types(
     F32_OR_TEXT if _is_ndim(F32_OR_TEXT, 1) else None,
-    _Array1D[np.float32] | _Array1D[np.str_] | None,
+    expect(
+        mypy=_Array1D[np.float32] | _Array1D[np.str_] | None,
+        ty=(
+            'Intersection[npt.NDArray[np.float32], _Array1D[_AnyScalar]]'
+            ' | Intersection[npt.NDArray[np.str_], _Array1D[_AnyScalar]] | None'
+        ),
+    ),
 )
-assert_types(_is_ndim(ONES, 1), bool)
+
+# A predicate call is a bool to mypy, and to ty a TypeIs form that cannot be written.
+assert_types(_is_floating(ONES), expect(mypy=bool, ty=error('assert-type-unspellable-subtype')))
+assert_types(_is_ndim(ONES, 1), expect(mypy=bool, ty=error('assert-type-unspellable-subtype')))
