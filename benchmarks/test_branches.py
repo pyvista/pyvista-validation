@@ -1,13 +1,15 @@
-"""Time every option of every public function, on each kind of input and on failing input."""
+"""Benchmark every option of every public function, on each kind of input and on failing input."""
 
 from __future__ import annotations
 
-from bench import run
+from helpers import ids
+from helpers import swallow
 import numpy as np
+import pytest
 
 import pyvista_validation as pv
 
-N = 1_000_000
+N = 100_000
 PASSING: dict[str, tuple] = {}
 FAILING: dict[str, tuple] = {}
 
@@ -61,9 +63,9 @@ INPUTS: dict[str, object] = {
     'non-contiguous array': np.arange(6.0)[::2],
     'subclass': ARRAY.view(Subclass),
     'masked array': np.ma.masked_array(ARRAY, mask=[False, True, False]),
-    '1e6 float64 array': LARGE,
-    '1e6 int64 array': LARGE_INT,
-    '1e6x3 float64 array': POINTS,
+    '1e5 float64 array': LARGE,
+    '1e5 int64 array': LARGE_INT,
+    '1e5x3 float64 array': POINTS,
 }
 for kind, value in INPUTS.items():
     passes(f'validate_array: {kind}', pv.validate_array, value)
@@ -193,8 +195,8 @@ LARGE_CHECKS: dict[str, dict[str, object]] = {
     'to_tuple': {'to_tuple': True},
 }
 for option, kwargs in LARGE_CHECKS.items():
-    passes(f'validate_array {option}: 1e6 float64 array', pv.validate_array, LARGE, **kwargs)
-    passes(f'validate_array {option}: 1e6 int64 array', pv.validate_array, LARGE_INT, **kwargs)
+    passes(f'validate_array {option}: 1e5 float64 array', pv.validate_array, LARGE, **kwargs)
+    passes(f'validate_array {option}: 1e5 int64 array', pv.validate_array, LARGE_INT, **kwargs)
 
 # Each check of validate_array, on input that fails it.
 VIOLATIONS: dict[str, tuple[object, dict[str, object]]] = {
@@ -230,13 +232,13 @@ for check, (value, kwargs) in VIOLATIONS.items():
     fails(f'validate_array {check}: tuple', pv.validate_array, value, **kwargs)
     fails(f'validate_array {check}: array', pv.validate_array, np.asarray(value), **kwargs)
 fails(
-    'validate_array must_be_finite: 1e6 float64 array ending in nan',
+    'validate_array must_be_finite: 1e5 float64 array ending in nan',
     pv.validate_array,
     np.append(LARGE, np.nan),
     must_be_finite=True,
 )
 fails(
-    'validate_array must_be_sorted: 1e6 float64 array ending out of order',
+    'validate_array must_be_sorted: 1e5 float64 array ending out of order',
     pv.validate_array,
     np.append(LARGE, 0.0),
     must_be_sorted=True,
@@ -299,10 +301,10 @@ passes(
 )
 passes('check_unique equal_nan False: float64 array', pv.check_unique, ARRAY, equal_nan=False)
 passes('check_unique: empty array', pv.check_unique, np.array([]))
-passes('check_unique: 1e6 float64 array', pv.check_unique, LARGE)
-passes('check_unique: 1e6 int64 array', pv.check_unique, LARGE_INT)
+passes('check_unique: 1e5 float64 array', pv.check_unique, LARGE)
+passes('check_unique: 1e5 int64 array', pv.check_unique, LARGE_INT)
 passes(
-    'check_unique: 1e6 shuffled int64 array',
+    'check_unique: 1e5 shuffled int64 array',
     pv.check_unique,
     np.random.default_rng(0).permutation(N),
 )
@@ -311,7 +313,7 @@ fails('check_unique: tuple with a duplicate', pv.check_unique, (1.0, 2.0, 1.0))
 fails('check_unique: array with a duplicate', pv.check_unique, np.array([1.0, 2.0, 1.0]))
 fails('check_unique: string array with a duplicate', pv.check_unique, np.array(['a', 'b', 'a']))
 fails('check_unique: two nan', pv.check_unique, np.array([np.nan, np.nan]))
-fails('check_unique: 1e6 int64 array with a duplicate', pv.check_unique, np.append(LARGE_INT, 0))
+fails('check_unique: 1e5 int64 array with a duplicate', pv.check_unique, np.append(LARGE_INT, 0))
 
 # The other array checks
 passes('check_finite: tuple', pv.check_finite, VECTOR)
@@ -367,7 +369,7 @@ passes(
 )
 passes('check_sorted axis 0: 2-d array', pv.check_sorted, MATRIX, axis=0)
 passes('check_sorted axis None: 2-d array', pv.check_sorted, MATRIX, axis=None)
-passes('check_sorted: 1e6 float64 array', pv.check_sorted, LARGE)
+passes('check_sorted: 1e5 float64 array', pv.check_sorted, LARGE)
 fails('check_sorted: descending tuple', pv.check_sorted, DESCENDING)
 fails('check_sorted strict: repeated value', pv.check_sorted, (1.0, 1.0, 2.0), strict=True)
 fails('check_sorted descending: ascending array', pv.check_sorted, ARRAY, ascending=False)
@@ -526,7 +528,7 @@ for kind in (
     'int list',
     '32 float list',
     'float64 array',
-    '1e6 float64 array',
+    '1e5 float64 array',
 ):
     passes(f'validate_arrayN: {kind}', pv.validate_arrayN, INPUTS[kind])
 passes('validate_arrayN: (1, N) array', pv.validate_arrayN, ARRAY.reshape(1, 3))
@@ -561,7 +563,7 @@ passes(
     pv.validate_arrayN_unsigned,
     np.array([0, 1, 2], dtype=np.uint8),
 )
-passes('validate_arrayN_unsigned: 1e6 int64 array', pv.validate_arrayN_unsigned, LARGE_INT)
+passes('validate_arrayN_unsigned: 1e5 int64 array', pv.validate_arrayN_unsigned, LARGE_INT)
 passes(
     'validate_arrayN_unsigned reshape False: tuple',
     pv.validate_arrayN_unsigned,
@@ -592,10 +594,10 @@ passes('validate_arrayNx3: nested tuple', pv.validate_arrayNx3, INPUTS['nested t
 passes('validate_arrayNx3: nested list', pv.validate_arrayNx3, INPUTS['nested list'])
 passes('validate_arrayNx3: float64 array', pv.validate_arrayNx3, ARRAY)
 passes('validate_arrayNx3: 2-d array', pv.validate_arrayNx3, MATRIX)
-passes('validate_arrayNx3: 1e6x3 float64 array', pv.validate_arrayNx3, POINTS)
+passes('validate_arrayNx3: 1e5x3 float64 array', pv.validate_arrayNx3, POINTS)
 passes('validate_arrayNx3 reshape False: 2-d array', pv.validate_arrayNx3, MATRIX, reshape=False)
 passes(
-    'validate_arrayNx3 must_be_finite: 1e6x3 float64 array',
+    'validate_arrayNx3 must_be_finite: 1e5x3 float64 array',
     pv.validate_arrayNx3,
     POINTS,
     must_be_finite=True,
@@ -844,21 +846,17 @@ else:
     fails('validate_rotation: stack of Rotation', pv.validate_rotation, Rotation.random(2))
 
 
-def swallow(function, args, kwargs):
-    """Return a call that discards the validation error it raises."""
-
-    def call() -> None:
-        """Make the call and discard a validation error."""
-        try:  # noqa: SIM105 - contextlib.suppress would add its own cost to every call
-            function(*args, **kwargs)
-        except (TypeError, ValueError):
-            pass
-
-    return call
+@pytest.mark.parametrize('case', PASSING.values(), ids=ids(PASSING))
+def test_passing(benchmark, case) -> None:
+    """Time one call that returns."""
+    function, args, kwargs = case
+    benchmark(function, *args, **kwargs)
 
 
-if __name__ == '__main__':
-    run(
-        PASSING | {f'{name} (raises)': (swallow(*case), (), {}) for name, case in FAILING.items()},
-        __doc__,
-    )
+@pytest.mark.parametrize('case', FAILING.values(), ids=ids(FAILING))
+def test_failing(benchmark, case) -> None:
+    """Time one call that raises a validation error."""
+    function, args, kwargs = case
+    with pytest.raises((TypeError, ValueError)):
+        function(*args, **kwargs)
+    benchmark(swallow(*case))

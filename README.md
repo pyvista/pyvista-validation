@@ -194,11 +194,16 @@ One PyVista-specific helper, `_validate_color_sequence`, was not moved: it is bu
 
 ## Benchmarks
 
-`benchmarks/test_benchmarks.py` runs the cases of `benchmarks/bench.py` and
-`benchmarks/bench_small.py` as [pytest-codspeed](https://codspeed.io/docs/benchmarks/python)
-benchmarks, and `benchmarks/test_benchmarks_pyvista.py` runs the PyVista operations of
-`benchmarks/bench_pyvista.py` where PyVista is installed. [CodSpeed](https://app.codspeed.io/pyvista/pyvista-validation) runs them in CI on
-every pull request and push to `main`, once with the C extension and once with
+The modules in `benchmarks/` are [pytest-codspeed](https://codspeed.io/docs/benchmarks/python)
+benchmarks:
+
+- `test_functions.py`: every public function, on small input and on large arrays
+- `test_branches.py`: every option of every function, on each kind of input and on failing input
+- `test_small_input.py`: the small-input calls PyVista makes in property setters
+- `test_pyvista.py`: PyVista operations that lean on the validators, where PyVista is installed
+
+[CodSpeed](https://app.codspeed.io/pyvista/pyvista-validation) runs them in CI on every pull
+request and push to `main`, once with the C extension and once with
 `PYVISTA_VALIDATION_ACCELERATE=false`, and reports any change in performance on the pull request.
 To run them locally:
 
