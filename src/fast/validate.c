@@ -887,11 +887,13 @@ static PyObject *transform3x3(PyObject *transform, int must_be_finite)
 /* A 3x3 array embedded in the 4x4 identity, keeping a floating dtype and float64 otherwise. */
 static PyObject *pad_to_4x4(PyObject *matrix)
 {
-    PyArray_Descr *descr = PyArray_ISFLOAT((PyArrayObject *)matrix)
-                               ? PyArray_DESCR((PyArrayObject *)matrix)
-                               : PyArray_DescrFromType(NPY_DOUBLE);
+    PyArray_Descr *descr;
     if (PyArray_ISFLOAT((PyArrayObject *)matrix)) {
+        descr = PyArray_DESCR((PyArrayObject *)matrix);
         Py_INCREF((PyObject *)descr);
+    }
+    else {
+        descr = PyArray_DescrFromType(NPY_DOUBLE);
     }
     npy_intp dims[2] = {4, 4};
     PyObject *padded = PyArray_Zeros(2, dims, descr, 0);

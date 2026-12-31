@@ -377,7 +377,7 @@ static int values_supported(int typenum)
 static int values_ok(PyArrayObject *array, const values_spec *s)
 {
     int typenum = PyArray_TYPE(array);
-    if (!values_supported(typenum)) {
+    if (!values_supported(typenum) || !PyArray_ISNOTSWAPPED(array)) {
         return -1;
     }
     npy_intp n = PyArray_SIZE(array);
