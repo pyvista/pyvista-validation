@@ -511,9 +511,42 @@ static int scalar_bound(PyObject *value, bound *b)
     return ok;
 }
 
+/* An exact float, or an exact int that fits int64, as a bound. 1, or 0 for anything else. */
+static int plain_bound(PyObject *value, bound *b)
+{
+    if (PyFloat_CheckExact(value)) {
+        b->kind = BOUND_DOUBLE;
+        b->d = PyFloat_AsDouble(value);
+        return 1;
+    }
+    if (!PyLong_CheckExact(value)) {
+        return 0;
+    }
+    int overflow;
+    long long whole = PyLong_AsLongLongAndOverflow(value, &overflow);
+    b->kind = BOUND_INT;
+    b->i = whole;
+    return overflow == 0;
+}
+
 /* check_range's rng: two ordered real numbers as bounds. 1, or 0 when Python would raise. */
 static int range_bounds(PyObject *rng, bound *low, bound *high)
 {
+    if ((PyList_CheckExact(rng) && PyList_Size(rng) == 2) ||
+        (PyTuple_CheckExact(rng) && PyTuple_Size(rng) == 2)) {
+        int is_list = PyList_CheckExact(rng);
+        PyObject *first = is_list ? PyList_GetItem(rng, 0) : PyTuple_GetItem(rng, 0);
+        PyObject *second = is_list ? PyList_GetItem(rng, 1) : PyTuple_GetItem(rng, 1);
+        if (plain_bound(first, low) && plain_bound(second, high)) {
+            /* NumPy makes the pair one array: an int beside a float becomes a float */
+            if (low->kind != high->kind) {
+                bound *whole = low->kind == BOUND_INT ? low : high;
+                whole->d = (double)whole->i;
+                whole->kind = BOUND_DOUBLE;
+            }
+            return bounds_ordered(low, high);
+        }
+    }
     PyArrayObject *array = (PyArrayObject *)PyArray_FromAny(rng, NULL, 0, 0, 0, NULL);
     if (array == NULL) {
         PyErr_Clear();
@@ -727,6 +760,10 @@ static int unique_ok(PyArrayObject *array, int equal_nan)
     if (n < 2) {
         return 1;
     }
+    /* Strictly increasing or decreasing elements are unique, and need no copy */
+    if (sorted_ok(array, 1, 1, Py_None) == 1 || sorted_ok(array, 0, 1, Py_None) == 1) {
+        return 1;
+    }
     /* A sorted copy puts equal elements side by side, with every NaN at the end */
     PyObject *sorted = PyArray_Flatten(array, NPY_CORDER);
     if (sorted == NULL || PyArray_Sort((PyArrayObject *)sorted, 0, NPY_QUICKSORT) < 0) {
@@ -792,4 +829,82 @@ static int read_sorted_spec(PyObject *spec, int *ascending, int *strict, PyObjec
         return 0;
     }
     return seen == PyDict_Size(spec);
+}
+
+/* ---- Small input ------------------------------------------------------------------------ */
+
+#define SMALL 16
+
+/* A float, NumPy float64 or int, or a flat tuple or list of them, read without an array. */
+typedef struct {
+    npy_intp n;         /* how many elements */
+    int ndim;           /* 0 for a number, 1 for a sequence */
+    int integer;        /* whether every element is an int, as NumPy types the array */
+    double d[SMALL];    /* the elements as float64 */
+    npy_int64 i[SMALL]; /* the elements as int64, when every one is an int */
+} small;
+
+/* The type NumPy gives an array of Python ints and whether it is 32 bits wide, set once at
+ * import. */
+static int default_int, default_int_is_narrow;
+
+/* Ask NumPy for the type of an array of Python ints. */
+static int find_default_int(void)
+{
+    PyObject *zero = PyLong_FromLong(0);
+    PyObject *array = zero == NULL ? NULL : PyArray_FromAny(zero, NULL, 0, 0, 0, NULL);
+    Py_XDECREF(zero);
+    if (array == NULL) {
+        return -1;
+    }
+    default_int = PyArray_TYPE((PyArrayObject *)array);
+    default_int_is_narrow = PyArray_ITEMSIZE((PyArrayObject *)array) == 4;
+    Py_DECREF(array);
+    return 0;
+}
+
+/* Read one element. 0 for anything but a float, a NumPy float64 or an int that fits int64. */
+static int read_small_item(PyObject *item, small *s, npy_intp k)
+{
+    if (PyFloat_CheckExact(item) || Py_TYPE(item) == &PyDoubleArrType_Type) {
+        s->d[k] = PyFloat_AsDouble(item);
+        s->integer = 0;
+        return 1;
+    }
+    if (!PyLong_CheckExact(item)) {
+        return 0;
+    }
+    int overflow;
+    long long value = PyLong_AsLongLongAndOverflow(item, &overflow);
+    if (overflow != 0) {
+        return 0;
+    }
+    s->i[k] = value;
+    s->d[k] = (double)value;
+    return 1;
+}
+
+/* Read `obj` into `s`. 0 when it is not small input, which then goes through NumPy. */
+static int read_small(PyObject *obj, small *s)
+{
+    s->integer = 1;
+    if (PyTuple_CheckExact(obj) || PyList_CheckExact(obj)) {
+        int is_tuple = PyTuple_CheckExact(obj);
+        Py_ssize_t n = is_tuple ? PyTuple_Size(obj) : PyList_Size(obj);
+        if (n < 1 || n > SMALL) {
+            return 0;
+        }
+        for (Py_ssize_t k = 0; k < n; k++) {
+            PyObject *item = is_tuple ? PyTuple_GetItem(obj, k) : PyList_GetItem(obj, k);
+            if (!read_small_item(item, s, k)) {
+                return 0;
+            }
+        }
+        s->n = n;
+        s->ndim = 1;
+        return 1;
+    }
+    s->n = 1;
+    s->ndim = 0;
+    return read_small_item(obj, s, 0);
 }

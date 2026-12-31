@@ -345,6 +345,10 @@ static int subdtype_ok(PyArray_Descr *descr, PyObject *base)
 /* ndarray.astype(dtype, copy=False), or the fallback for an unsigned array and a signed dtype. */
 static PyObject *cast_to(PyArrayObject *array, PyObject *dtype)
 {
+    if (dtype == (PyObject *)&PyFloat_Type && PyArray_TYPE(array) == NPY_DOUBLE &&
+        PyArray_ISNOTSWAPPED(array)) {
+        return Py_NewRef((PyObject *)array);
+    }
     PyArray_Descr *descr = NULL;
     if (!PyArray_DescrConverter(dtype, &descr)) {
         PyErr_Clear();
@@ -370,6 +374,38 @@ static PyObject *to_list(PyArrayObject *array)
         return PyArray_ToList(array);
     }
     return PyObject_CallMethod((PyObject *)array, "tolist", NULL);
+}
+
+/* A one-dimensional float64 or int64 array as a tuple or a list of Python numbers: a new
+ * reference, or NULL with no error set for any other array. */
+static PyObject *flat_sequence(PyArrayObject *array, int as_tuple)
+{
+    int type = PyArray_TYPE(array);
+    int whole = PyTypeNum_ISSIGNED(type) && PyArray_ITEMSIZE(array) == 8;
+    if (!PyArray_CheckExact(array) || PyArray_NDIM(array) != 1 || !(type == NPY_DOUBLE || whole) ||
+        !PyArray_ISBEHAVED_RO(array)) {
+        return NULL;
+    }
+    npy_intp n = PyArray_DIM(array, 0), stride = PyArray_STRIDE(array, 0);
+    const char *p = PyArray_BYTES(array);
+    PyObject *out = as_tuple ? PyTuple_New(n) : PyList_New(n);
+    for (npy_intp k = 0; out != NULL && k < n; k++, p += stride) {
+        PyObject *item = whole ? PyLong_FromLongLong(*(const npy_int64 *)p)
+                               : PyFloat_FromDouble(*(const npy_double *)p);
+        if (item == NULL) {
+            Py_CLEAR(out);
+        }
+        else if (as_tuple) {
+            PyTuple_SetItem(out, k, item);
+        }
+        else {
+            PyList_SetItem(out, k, item);
+        }
+    }
+    if (out == NULL) {
+        PyErr_Clear();
+    }
+    return out;
 }
 
 /* Nested lists as nested tuples. */

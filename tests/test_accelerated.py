@@ -648,6 +648,126 @@ def test_large_arrays_agree(dtype, index, pure):
         )
 
 
+BOUNDS = [
+    [0, 5], (0, 5), [0.0, 5.0], [0, np.inf], [1, 1], [5, 0], [0.0, np.nan], [np.nan, 1],
+    [True, 5], [0, 2**63], [2**62, 2**62 + 1], [-(2**63), 2**63 - 1], [np.float64(0), 5],
+    [0, 5.5], [1.5, 2], (2**53 + 1, 2**53 + 2.0), [0], [0, 1, 2], np.array([0, 5]), [-0.0, 0.0],
+]  # fmt: skip
+BOUNDED = [
+    1.5, 2, 0, -1, np.inf, np.float64(1.5), np.float32(1.5), np.int64(2), True, 2**62, 2**63,
+    (1.0, 2.0, 3.0), (1, 2, 3), (1, 2.5, 3), (np.float64(1.0), 2.0, 3), [np.float64(1.0)] * 3,
+    [np.float64(1.0), np.float32(2.0)], (np.int64(1), 2), (1.0, np.inf), (True, 2), (), 'a',
+    np.array([1.0, 2.0]),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize('bounds', BOUNDS, ids=repr)
+@pytest.mark.parametrize('strict', [False, True])
+def test_range_bounds_agree(bounds, strict, pure):
+    for value in BOUNDED:
+        assert_same(
+            pyvista_validation.check_range, pure.check_range, value, bounds,
+            strict_lower=strict, strict_upper=strict,
+        )  # fmt: skip
+        assert_same(
+            pyvista_validation.validate_array, pure.validate_array, value,
+            must_be_in_range=bounds, strict_lower_bound=strict, to_tuple=strict,
+        )  # fmt: skip
+
+
+@pytest.mark.parametrize('value', BOUNDED, ids=repr)
+def test_checks_of_small_input_agree(value, pure):
+    for name in ('check_finite', 'check_nonnegative', 'check_integer', 'check_unique'):
+        assert_same(getattr(pyvista_validation, name), getattr(pure, name), value)
+    for bound in (0, 1, 1.5, np.nan, 2**63, np.float64(1.0), True):
+        for name in ('check_greater_than', 'check_less_than'):
+            for strict in (True, False):
+                fast, slow = getattr(pyvista_validation, name), getattr(pure, name)
+                assert_same(fast, slow, value, bound, strict=strict)
+    for kwargs in ({}, {'to_tuple': True}, {'dtype_out': float, 'to_list': True}):
+        assert_same(pyvista_validation.validate_array, pure.validate_array, value, **kwargs)
+
+
+UNIQUE_ARRAYS = {
+    'ascending': np.arange(50),
+    'descending': np.arange(50)[::-1],
+    'ascending float': np.arange(50.0),
+    'repeat at the end': np.append(np.arange(50), 49),
+    'repeat at the start': np.append(0, np.arange(50)),
+    'shuffled': np.random.default_rng(0).permutation(50),
+    'one nan': np.array([1.0, 2.0, np.nan]),
+    'two nan': np.array([1.0, np.nan, np.nan]),
+    'nan first': np.array([np.nan, 1.0, 2.0]),
+    'zeros of both signs': np.array([-0.0, 0.0]),
+    'infinities': np.array([-np.inf, 0.0, np.inf]),
+    '2-d': np.arange(6).reshape(2, 3),
+    '2-d Fortran': np.asfortranarray(np.arange(6).reshape(2, 3)),
+    '2-d repeat': np.array([[1, 2], [2, 3]]),
+    'strided': np.arange(20)[::2],
+    'reversed': np.arange(20.0)[::-3],
+    'float16': np.array([1, 2, np.nan], dtype=np.float16),
+    'uint64': np.array([2**63, 2**64 - 1], dtype=np.uint64),
+    'bool': np.array([False, True]),
+    'empty': np.array([]),
+}
+
+
+@pytest.mark.parametrize('array', UNIQUE_ARRAYS.values(), ids=UNIQUE_ARRAYS)
+@pytest.mark.parametrize('equal_nan', [True, False])
+def test_unique_agrees(array, equal_nan, pure):
+    assert_same(pyvista_validation.check_unique, pure.check_unique, array, equal_nan=equal_nan)
+    assert_same(pyvista_validation.validate_array, pure.validate_array, array, must_be_unique=True)
+
+
+@pytest.mark.parametrize('dtype', [np.float64, np.float32, np.float16, np.int64, np.longdouble])
+@pytest.mark.parametrize('order', ['C', 'F', 'transposed', 'strided', 'read-only'])
+def test_3x3_padded_to_4x4_agrees(dtype, order, pure):
+    matrix = np.arange(9, dtype=dtype).reshape(3, 3)
+    if order == 'F':
+        matrix = np.asfortranarray(matrix)
+    elif order == 'transposed':
+        matrix = matrix.T
+    elif order == 'strided':
+        matrix = np.arange(18, dtype=dtype).reshape(3, 6)[:, ::2]
+    elif order == 'read-only':
+        matrix.flags.writeable = False
+    assert_same(pyvista_validation.validate_transform4x4, pure.validate_transform4x4, matrix)
+    result = pyvista_validation.validate_transform4x4(matrix)
+    assert layout(result) == layout(pure.validate_transform4x4(matrix))
+    assert not np.shares_memory(result, matrix)
+
+
+SEQUENCE_ARRAYS = {
+    'float64': np.array([1.0, 2.0, 3.0]),
+    'int64': np.array([1, 2, 3], dtype=np.int64),
+    'int32': np.array([1, 2, 3], dtype=np.int32),
+    'uint64': np.array([1, 2, 2**63], dtype=np.uint64),
+    'float32': np.array([1.0, 2.0, 3.0], dtype=np.float32),
+    'big-endian': np.array([1.0, 2.0, 3.0], dtype='>f8'),
+    'strided': np.arange(6.0)[::2],
+    'reversed': np.arange(3)[::-1],
+    'read-only': np.broadcast_to(np.float64(1.5), (3,)),
+    'nan': np.array([np.nan, np.inf, -0.0]),
+    'empty': np.array([]),
+    '2-d': np.arange(6.0).reshape(2, 3),
+    '0-d': np.array(1.5),
+    'subclass': NdarraySubclass([1.0, 2.0, 3.0]),
+}
+
+
+@pytest.mark.parametrize('array', SEQUENCE_ARRAYS.values(), ids=SEQUENCE_ARRAYS)
+@pytest.mark.parametrize('dtype_out', [None, float, int, np.float64, np.float32])
+def test_array_as_a_sequence_agrees(array, dtype_out, pure):
+    for kwargs in ({'to_tuple': True}, {'to_list': True}, {}):
+        if dtype_out is not None:
+            kwargs['dtype_out'] = dtype_out
+        assert_same(pyvista_validation.validate_array, pure.validate_array, array, **kwargs)
+        expected = outcome(pure.validate_array, array, **kwargs)
+        actual = outcome(pyvista_validation.validate_array, array, **kwargs)
+        if expected[0] == 'returned' and isinstance(expected[1], np.ndarray):
+            assert (actual[1] is array) == (expected[1] is array)
+
+
 INFINITE_BOUNDS = [
     [-np.inf, np.inf], [0, np.inf], [-np.inf, 0], [np.inf, np.inf], [-np.inf, -np.inf],
     [-np.inf, 1.5], [1.5, np.inf],

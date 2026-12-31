@@ -33,6 +33,7 @@ from pyvista_validation._cast_array import _is_huge_int
 from pyvista_validation._cast_array import _object_array_error
 from pyvista_validation._cast_array import _to_tuple
 from pyvista_validation._cast_array import _tolist
+from pyvista_validation.check import _issubdtype
 from pyvista_validation.check import check_contains
 from pyvista_validation.check import check_finite
 from pyvista_validation.check import check_integer
@@ -781,7 +782,11 @@ def validate_array(
         check_ndim(arr_out, ndim=must_have_ndim, name=name)
 
     # Do reshape _after_ checking shape to prevent unexpected reshaping
-    if reshape_to is not None and arr_out.shape != reshape_to:
+    if (
+        reshape_to is not None
+        and arr_out.shape != reshape_to
+        and _changes_shape(arr_out.shape, reshape_to)
+    ):
         arr_out = arr_out.reshape(reshape_to)
     if broadcast_to is not None and arr_out.shape != broadcast_to:
         arr_out = np.broadcast_to(arr_out, broadcast_to, subok=True)
@@ -828,7 +833,7 @@ def validate_array(
         check_unique(arr_out, name=name)
 
     # Process output
-    if _is_huge_int(arr) and (dtype_out is None or not np.issubdtype(dtype_out, np.floating)):
+    if _is_huge_int(arr) and (dtype_out is None or not _issubdtype(dtype_out, np.floating)):
         # No integer array holds the value: only a list or tuple returns it unchanged
         if not (dtype_out is None or dtype_out is int) or not (to_tuple or to_list):
             raise _object_array_error(arr)
@@ -1185,7 +1190,7 @@ def validate_transform4x4(
             )
             raise TypeError(msg) from None
 
-    if not np.issubdtype(arr.dtype, np.floating):
+    if not _issubdtype(arr.dtype, np.floating):
         arr = arr.astype(np.float64)
     if arr.shape == (3, 3):
         arr4 = np.eye(4, dtype=arr.dtype)
@@ -2172,6 +2177,17 @@ def validate_dimensionality(
     )
 
 
+def _changes_shape(shape: tuple[int, ...], reshape_to: object, /) -> bool:
+    """Return whether reshaping an array of this shape gives it another shape."""
+    if not isinstance(reshape_to, tuple):
+        return len(shape) != 1 or (reshape_to != -1 and shape[0] != reshape_to)
+    if len(reshape_to) != len(shape) or -1 not in reshape_to:
+        return True
+    i = reshape_to.index(-1)
+    same = shape[:i] == reshape_to[:i] and shape[i + 1 :] == reshape_to[i + 1 :]
+    return not same or 0 in reshape_to
+
+
 def _integer_max(dtype: _DTypeLike, /) -> int:
     """Return the largest value an integer dtype holds, typing what NumPy leaves as ``Any``."""
     return int(np.iinfo(cast('type[np.integer[Any]]', dtype)).max)
@@ -2182,15 +2198,17 @@ def _asarray_any(obj: object, /) -> npt.NDArray[np.generic[object]]:
     return cast('npt.NDArray[np.generic[object]]', np.asarray(obj))
 
 
-def _check_unsigned_fits(array: npt.NDArray[Any], dtype: _DTypeLike, name: str, /) -> None:
+def _check_unsigned_fits(
+    array: npt.NDArray[np.generic[object]], dtype: _DTypeLike, name: str, /
+) -> None:
     """Raise if an unsigned array holds a value that a signed integer ``dtype`` cannot."""
     if array.dtype.kind != 'u' or not array.size:
         return
-    out = np.dtype(dtype)
+    out: np.dtype[np.generic[object]] = np.dtype(dtype)
     if out.kind != 'i':
         return
     limit = _integer_max(out)
-    if (array > limit).any():
+    if (cast('npt.NDArray[np.unsignedinteger]', array) > limit).any():
         msg = f'{name} values must all be less than or equal to {limit} to have dtype {out.name}.'
         raise ValueError(msg)
 
