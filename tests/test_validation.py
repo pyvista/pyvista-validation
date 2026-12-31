@@ -2823,6 +2823,23 @@ def test_integers_beyond_one_integer_dtype_stay_exact_in_a_sequence(values, dtyp
     assert isinstance(tupled, tuple)
 
 
+@pytest.mark.parametrize('broadcast_to', [(2, 2), (2, 3)])
+def test_integers_beyond_one_integer_dtype_reshaped_then_broadcast(broadcast_to):
+    huge = 2**63 + 1
+    kwargs = {'reshape_to': (2, 1), 'broadcast_to': broadcast_to}
+    expected = [[huge] * broadcast_to[1], [-1] * broadcast_to[1]]
+    assert validate_array([huge, -1], to_list=True, **kwargs) == expected
+    assert validate_array([huge, -1], to_tuple=True, **kwargs) == tuple(map(tuple, expected))
+    unsigned = validate_array([huge, 5], dtype_out=np.uint64, **kwargs)
+    assert unsigned.dtype == np.uint64
+    assert unsigned.tolist() == [[huge] * broadcast_to[1], [5] * broadcast_to[1]]
+
+
+def test_dtype_out_that_is_no_dtype():
+    with pytest.raises(TypeError, match='Field elements must be 2- or 3-tuples'):
+        validate_array([2.0**63], dtype_out=[1, 2])
+
+
 def test_dtype_out_that_cannot_be_hashed():
     fields = [('a', 'i4')]
     assert validate_array([1.0, 2.0], dtype_out=fields).dtype == np.dtype(fields)

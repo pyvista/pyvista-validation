@@ -108,10 +108,11 @@ if TYPE_CHECKING:
 
     from .check import _ShapeLike
 
-    # Everything a validate function can return, by function, for calls whose output mode
-    # is not known statically.
     # The smallest and largest value of an integer dtype, then the nearest floats outside them
     _Limits: TypeAlias = tuple[int, int, float, float]
+
+    # Everything a validate function can return, by function, for calls whose output mode
+    # is not known statically.
     _ArrayOut: TypeAlias = npt.NDArray[_Scalar] | _ToList | _ToTuple
     _NumberOut: TypeAlias = bool | int | float | npt.NDArray[_Scalar]
     _DataRangeOut: TypeAlias = (
@@ -718,10 +719,11 @@ def validate_array(
 
     dtype_out : DTypeLike, optional
         Set the data-type of the returned array. By default, the
-        ``dtype`` is inferred from the input data. Unsigned values that a
-        signed integer type cannot hold raise a ``ValueError``. With the
-        builtin ``int`` and ``to_list`` or ``to_tuple``, integers beyond 64
-        bits are returned unchanged.
+        ``dtype`` is inferred from the input data. Values that an integer
+        type cannot hold, including NaN, raise a ``ValueError``. Fractional
+        values are truncated toward zero. With ``to_list`` or ``to_tuple``
+        and either no ``dtype_out`` or the builtin ``int``, integers beyond
+        64 bits are returned unchanged.
 
     as_any : bool, default: True
         Allow subclasses of ``np.ndarray`` to pass through. Otherwise, a
@@ -854,7 +856,7 @@ def validate_array(
         and arr_out.dtype.char == 'd'
         and (to_tuple or to_list if dtype_out is None else _integer_limits(dtype_out) is not None)
     ):
-        exact = _exact_integers(arr, arr_out)
+        exact = _exact_integers(arr, arr_out, reshape_to)
     if exact is not None and (to_tuple or to_list) and (dtype_out is None or dtype_out is int):
         return cast('_AnyArrayOut', _to_tuple(exact) if to_tuple else exact)
     if exact is not None and dtype_out is not None:
@@ -2233,9 +2235,17 @@ def _integer_limits(dtype: _DTypeLike, /) -> _Limits | None:
         return _uncached_integer_limits(dtype)
 
 
+def _dtype(dtype: _DTypeLike, /) -> np.dtype[np.generic[object]]:
+    """Return a dtype-like object as a dtype, typing what NumPy leaves as ``Any``."""
+    return np.dtype(dtype)
+
+
 def _uncached_integer_limits(dtype: _DTypeLike, /) -> _Limits | None:
     """Return the limits of an integer dtype, or None for any other dtype."""
-    resolved = _dtype_of(dtype)
+    try:
+        resolved = _dtype(dtype)
+    except TypeError:
+        return None
     if resolved.kind not in 'iu':
         return None
     bits = 8 * resolved.itemsize
@@ -2331,7 +2341,12 @@ def _truncated(number: float, /) -> float:
     return int(number) if math.isfinite(number) else number
 
 
-def _exact_integers(arr: object, array: npt.NDArray[np.generic[object]], /) -> object:
+def _exact_integers(
+    arr: object,
+    array: npt.NDArray[np.generic[object]],
+    reshape_to: int | tuple[int, ...] | None,
+    /,
+) -> object:
     """Return nested lists of the integers of a sequence that NumPy read as floats, or None."""
     if not array.size:
         return None
@@ -2344,9 +2359,10 @@ def _exact_integers(arr: object, array: npt.NDArray[np.generic[object]], /) -> o
         return None
     integers = cast('npt.NDArray[_AnyScalar]', np.empty(items.size, dtype=object))
     integers[:] = [int(cast('int', item)) for item in flat]
-    if items.size == array.size:
-        return _tolist(integers.reshape(array.shape))
-    return _tolist(np.broadcast_to(integers.reshape(items.shape), array.shape))
+    shaped = integers.reshape(items.shape)
+    if reshape_to is not None:
+        shaped = shaped.reshape(reshape_to)
+    return _tolist(np.broadcast_to(shaped, array.shape))
 
 
 def _astype(array: npt.NDArray[_AnyScalar], dtype: _DTypeLike, /) -> npt.NDArray[_AnyScalar]:
