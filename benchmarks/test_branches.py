@@ -295,6 +295,9 @@ passes('check_unique: float64 array', pv.check_unique, ARRAY)
 passes('check_unique: 2-d array', pv.check_unique, MATRIX)
 passes('check_unique: string array', pv.check_unique, np.array(['a', 'b', 'c']))
 passes('check_unique: one nan', pv.check_unique, np.array([1.0, np.nan]))
+SHUFFLED = np.random.default_rng(0).permutation(100_000)
+passes('check_unique: shuffled 1e5 integers', pv.check_unique, SHUFFLED)
+passes('check_unique: shuffled 1e5 floats', pv.check_unique, SHUFFLED.astype(float))
 passes(
     'check_unique equal_nan False: two nan',
     pv.check_unique,

@@ -719,6 +719,47 @@ def test_unique_agrees(array, equal_nan, pure):
     assert_same(pyvista_validation.validate_array, pure.validate_array, array, must_be_unique=True)
 
 
+INTEGER_TYPES = [np.int8, np.int16, np.int32, np.int64, np.uint8, np.uint16, np.uint32, np.uint64]
+
+
+def shuffled_integers(dtype):
+    """Return shuffled integer arrays of one dtype, with and without a repeat."""
+    low, high = int(np.iinfo(dtype).min), int(np.iinfo(dtype).max)
+    order = [int(k) for k in np.random.default_rng(1).permutation(200)]
+    dense = [low + k for k in order]
+    top = [high - k for k in order]
+    sparse = [low + 50 * k for k in order if low + 50 * k <= high]
+    wide = [high, low, 3, 1, 2]
+    lists = [dense, top, sparse, wide, dense[:100], dense[::3], dense[::-1]]
+    lists += [[*values, values[len(values) // 2]] for values in (dense, top, sparse, wide)]
+    lists += [[dense[0], *dense]]
+    arrays = [np.array(values, dtype=dtype) for values in lists]
+    grid = np.array(dense, dtype=dtype).reshape(2, -1)
+    return [*arrays, grid, np.asfortranarray(grid)]
+
+
+@pytest.mark.parametrize('dtype', INTEGER_TYPES)
+def test_unique_integers_agree_with_numpy(dtype, pure):
+    for array in shuffled_integers(dtype):
+        assert_same(pyvista_validation.check_unique, pure.check_unique, array)
+        for candidate in (array, array.T[::2], array.astype(array.dtype.newbyteorder())):
+            unique = np.unique(candidate).size == candidate.size
+            try:
+                pyvista_validation.check_unique(candidate)
+            except ValueError:
+                assert not unique
+            else:
+                assert unique
+
+
+def test_unique_whole_int8_range():
+    every = np.random.default_rng(2).permutation(256).astype(np.uint8)
+    pyvista_validation.check_unique(every)
+    pyvista_validation.check_unique(every.view(np.int8))
+    with pytest.raises(ValueError, match='must not contain duplicate values'):
+        pyvista_validation.check_unique(np.append(every, np.uint8(7)))
+
+
 @pytest.mark.parametrize('dtype', [np.float64, np.float32, np.float16, np.int64, np.longdouble])
 @pytest.mark.parametrize('order', ['C', 'F', 'transposed', 'strided', 'read-only'])
 def test_3x3_padded_to_4x4_agrees(dtype, order, pure):
