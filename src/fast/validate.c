@@ -822,15 +822,21 @@ static PyObject *transform3x3(PyObject *transform, int must_be_finite)
 /* A 3x3 array embedded in the 4x4 identity, keeping a floating dtype and float64 otherwise. */
 static PyObject *pad_to_4x4(PyObject *matrix)
 {
-    int type = PyArray_ISFLOAT((PyArrayObject *)matrix) ? PyArray_TYPE((PyArrayObject *)matrix)
-                                                        : NPY_DOUBLE;
+    PyArray_Descr *descr;
+    if (PyArray_ISFLOAT((PyArrayObject *)matrix)) {
+        descr = PyArray_DESCR((PyArrayObject *)matrix);
+        Py_INCREF((PyObject *)descr);
+    }
+    else {
+        descr = PyArray_DescrFromType(NPY_DOUBLE);
+    }
     npy_intp dims[2] = {4, 4};
-    PyObject *padded = PyArray_ZEROS(2, dims, type, 0);
+    PyObject *padded = PyArray_Zeros(2, dims, descr, 0);
     if (padded == NULL) {
         return NULL;
     }
-    if ((type == NPY_DOUBLE || type == NPY_FLOAT) && PyArray_TYPE((PyArrayObject *)matrix) == type &&
-        PyArray_ISCARRAY_RO((PyArrayObject *)matrix)) {
+    int type = PyArray_TYPE((PyArrayObject *)matrix);
+    if ((type == NPY_DOUBLE || type == NPY_FLOAT) && PyArray_ISCARRAY_RO((PyArrayObject *)matrix)) {
         /* Rows of the common float types are copied in place */
         size_t itemsize = (size_t)PyArray_ITEMSIZE((PyArrayObject *)matrix);
         const char *from = PyArray_BYTES((PyArrayObject *)matrix);

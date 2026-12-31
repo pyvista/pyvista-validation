@@ -766,3 +766,74 @@ def test_array_as_a_sequence_agrees(array, dtype_out, pure):
         actual = outcome(pyvista_validation.validate_array, array, **kwargs)
         if expected[0] == 'returned' and isinstance(expected[1], np.ndarray):
             assert (actual[1] is array) == (expected[1] is array)
+
+
+INFINITE_BOUNDS = [
+    [-np.inf, np.inf], [0, np.inf], [-np.inf, 0], [np.inf, np.inf], [-np.inf, -np.inf],
+    [-np.inf, 1.5], [1.5, np.inf],
+]  # fmt: skip
+BOUNDARY_VALUES = [
+    np.nan, np.float64(np.nan), (1.0, np.nan), [np.nan], np.array([1.0, np.nan]),
+    np.array([np.nan], dtype=np.float32), np.array([np.nan, 1], dtype=np.float16),
+    np.array([np.nan], dtype=np.longdouble), np.inf, -np.inf, (np.inf, -np.inf), 1.5, (1, 2),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize('bounds', INFINITE_BOUNDS, ids=repr)
+@pytest.mark.parametrize('strict_lower', [False, True])
+@pytest.mark.parametrize('strict_upper', [False, True])
+def test_infinite_bounds_agree(bounds, strict_lower, strict_upper, pure):
+    for value in BOUNDARY_VALUES:
+        assert_same(
+            pyvista_validation.check_range, pure.check_range, value, bounds,
+            strict_lower=strict_lower, strict_upper=strict_upper,
+        )  # fmt: skip
+        assert_same(
+            pyvista_validation.validate_array, pure.validate_array, value,
+            must_be_in_range=bounds, strict_lower_bound=strict_lower,
+            strict_upper_bound=strict_upper,
+        )  # fmt: skip
+
+
+@pytest.mark.parametrize('bound', [-np.inf, np.inf, 0, 1.5])
+@pytest.mark.parametrize('strict', [False, True])
+@pytest.mark.parametrize('name', ['check_greater_than', 'check_less_than'])
+def test_single_infinite_bound_agrees(bound, strict, name, pure):
+    for value in BOUNDARY_VALUES:
+        assert_same(
+            getattr(pyvista_validation, name), getattr(pure, name), value, bound, strict=strict
+        )
+
+
+SWAPPED = ['>f8', '>f4', '>f2', '>i8', '>i4', '>u2']
+
+
+@pytest.mark.parametrize('dtype', [*SWAPPED, '<f8', '<i2'])
+@pytest.mark.parametrize('size', [3, 4])
+@pytest.mark.parametrize('corner', [0, np.nan])
+def test_transforms_agree_on_byte_order(dtype, size, corner, pure):
+    if np.isnan(corner) and np.dtype(dtype).kind != 'f':
+        pytest.skip('Only floating dtypes hold NaN.')
+    matrix = np.arange(size * size, dtype=dtype).reshape(size, size)
+    matrix[0, 0] = corner
+    names = ['validate_transform4x4'] + ['validate_transform3x3'] * (size == 3)
+    for name in names:
+        assert_same(getattr(pyvista_validation, name), getattr(pure, name), matrix)
+
+
+@pytest.mark.parametrize('dtype', SWAPPED)
+@pytest.mark.parametrize('values', [[1, 5], [1, 500], [0, 1]])
+def test_value_checks_agree_on_byte_order(dtype, values, pure):
+    array = np.array(values, dtype=dtype)
+    arrays = [array, array - 3, array + 0.5, array * np.nan][: 4 if array.dtype.kind == 'f' else 1]
+    for swapped in arrays:
+        swapped = swapped.astype(dtype)
+        for name in ('check_finite', 'check_nonnegative', 'check_integer'):
+            assert_same(getattr(pyvista_validation, name), getattr(pure, name), swapped)
+        for name in ('check_greater_than', 'check_less_than'):
+            assert_same(getattr(pyvista_validation, name), getattr(pure, name), swapped, 2)
+        assert_same(pyvista_validation.check_range, pure.check_range, swapped, [0, 1.5])
+        assert_same(
+            pyvista_validation.validate_array, pure.validate_array, swapped,
+            must_be_in_range=[0, 1.5], must_be_finite=True,
+        )  # fmt: skip

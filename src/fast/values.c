@@ -195,15 +195,17 @@ static limit unsigned_limit(const bound *b, int set, int strict, int is_low)
         else BLOCK_LOOP(CONVERT(x[k * step]) <= high_cmp)                                       \
     }
 
-/* A bound no element of the type can cross needs no loop, and a lower bound at or above zero
- * already says the elements are nonnegative. */
+/* An infinite bound that only NaN fails needs no loop when the other bound has one, and a
+ * lower bound at or above zero already says the elements are nonnegative. */
 static void trim_float_limits(limit *low, limit *high, int *nonnegative)
 {
-    if (low->kind == L_DBL && !low->strict && low->d == -INFINITY) {
-        low->kind = L_ALWAYS;
-    }
-    if (high->kind == L_DBL && !high->strict && high->d == INFINITY) {
+    int low_open = low->kind == L_DBL && !low->strict && low->d == -INFINITY;
+    int high_open = high->kind == L_DBL && !high->strict && high->d == INFINITY;
+    if (high_open && low->kind == L_DBL) {
         high->kind = L_ALWAYS;
+    }
+    else if (low_open && high->kind == L_DBL) {
+        low->kind = L_ALWAYS;
     }
     if (low->kind == L_DBL && !low->strict && low->d >= 0) {
         *nonnegative = 0;
@@ -375,7 +377,7 @@ static int values_supported(int typenum)
 static int values_ok(PyArrayObject *array, const values_spec *s)
 {
     int typenum = PyArray_TYPE(array);
-    if (!values_supported(typenum)) {
+    if (!values_supported(typenum) || !PyArray_ISNOTSWAPPED(array)) {
         return -1;
     }
     npy_intp n = PyArray_SIZE(array);
