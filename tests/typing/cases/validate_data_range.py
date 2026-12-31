@@ -124,7 +124,7 @@ assert_types(
 assert_types(validate_data_range([0, 1], to_list=flag()), _DataRangeOut)
 assert_types(validate_data_range(['a', 'b'], must_be_real=False, to_list=flag()), _DataRangeAnyOut)
 assert_types(validate_data_range((0, 1), to_tuple=True), tuple[int, int])
-assert_types(validate_data_range([0, 1], to_list=False), _DataRangeOut)
+assert_types(validate_data_range([0, 1], to_list=False), tuple[int, int])
 
 
 def float32_range() -> npt.NDArray[np.float32] | Sequence[np.float32]:
