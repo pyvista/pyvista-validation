@@ -133,6 +133,67 @@ assert_types(
 assert_types(
     validate_array(['a'], must_have_ndim=1, must_be_real=False, to_tuple=True), tuple[str, ...]
 )
+
+
+def length() -> int:
+    """Return a length the type checker cannot read."""
+    return 2
+
+
+def anything() -> Any:
+    """Return a pair typed as anything."""
+    return [3, 1]
+
+
+# A length of two or three as the shape gives a tuple of that many elements.
+assert_types(validate_array([1, 2], must_have_shape=2, to_tuple=True), tuple[int, int])
+assert_types(validate_array([1.5, 2.5], must_have_shape=2, to_tuple=True), tuple[float, float])
+assert_types(validate_array([1, 2, 3], must_have_shape=3, to_tuple=True), tuple[int, int, int])
+assert_types(
+    validate_array(np.array([1.5, 2.5, 3.5]), must_have_shape=3, to_tuple=True),
+    tuple[float, float, float],
+)
+assert_types(
+    validate_array([True, False], must_have_shape=2, must_be_real=False, to_tuple=True),
+    tuple[bool, bool],
+)
+assert_types(
+    validate_array(['a', 'b'], must_have_shape=2, must_be_real=False, to_tuple=True),
+    tuple[str, str],
+)
+assert_types(
+    validate_array(anything(), must_have_shape=2, dtype_out=float, to_tuple=True),
+    tuple[float, float],
+)
+assert_types(
+    validate_array(anything(), must_have_shape=2, dtype_out=int, to_tuple=True), tuple[int, int]
+)
+assert_types(
+    validate_array([1, 0], must_have_shape=2, dtype_out=bool, to_tuple=True), tuple[bool, bool]
+)
+assert_types(
+    validate_array(any_array_like(), must_have_shape=2, to_tuple=True),
+    tuple[bool, bool] | tuple[int, int] | tuple[float, float],
+)
+
+# Any other length as the shape gives a flat list or tuple.
+assert_types(validate_array([1, 2], must_have_shape=length(), to_tuple=True), tuple[int, ...])
+assert_types(
+    validate_array([1.5, 2.5], must_have_shape=length(), to_tuple=True), tuple[float, ...]
+)
+assert_types(
+    validate_array([1, 2], must_have_shape=length(), dtype_out=float, to_tuple=True),
+    tuple[float, ...],
+)
+assert_types(validate_array([1, 2], must_have_shape=2, to_list=True), list[int])
+assert_types(validate_array([1.5, 2.5], must_have_shape=length(), to_list=True), list[float])
+assert_types(
+    validate_array(['a', 'b'], must_have_shape=2, must_be_real=False, to_list=True), list[str]
+)
+assert_types(
+    validate_array(any_array_like(), must_have_shape=length(), dtype_out=float, to_list=True),
+    list[float],
+)
 assert_types(
     validate_array([1, 2], must_have_ndim=1, dtype_out=float, to_tuple=True), tuple[float, ...]
 )
