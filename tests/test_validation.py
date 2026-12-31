@@ -2687,3 +2687,57 @@ def test_unsigned_within_signed_dtype_out_is_cast():
 def test_huge_int_beyond_float_or_in_a_sequence_is_rejected(value):
     with pytest.raises(TypeError, match='Object arrays are not supported'):
         validate_array(value, to_list=True)
+
+
+@pytest.mark.parametrize(
+    ('shape', 'reshape_to'),
+    [
+        ((3,), -1),
+        ((3,), 3),
+        ((3,), (3,)),
+        ((3,), (-1,)),
+        ((2, 3), (-1, 3)),
+        ((2, 3), (2, -1)),
+        ((2, 3), (2, 3)),
+        ((0,), -1),
+        ((0, 3), (-1, 3)),
+        ((), ()),
+    ],
+)
+def test_reshape_to_the_same_shape_returns_the_input(shape, reshape_to):
+    array = np.zeros(shape)
+    assert validate_array(array, reshape_to=reshape_to) is array
+
+
+@pytest.mark.parametrize(
+    ('shape', 'reshape_to', 'expected'),
+    [
+        ((3,), (1, 3), (1, 3)),
+        ((1, 3), -1, (3,)),
+        ((2, 3), (3, -1), (3, 2)),
+        ((2, 3), (-1, 2), (3, 2)),
+        ((6,), (2, -1), (2, 3)),
+        ((1,), (), ()),
+    ],
+)
+def test_reshape_to_another_shape_returns_a_view(shape, reshape_to, expected):
+    array = np.zeros(shape)
+    result = validate_array(array, reshape_to=reshape_to)
+    assert result.shape == expected
+    assert result is not array
+    assert np.shares_memory(result, array)
+
+
+@pytest.mark.parametrize(('shape', 'reshape_to'), [((2, 0), (-1, 0)), ((2, 3), (-1, -1))])
+def test_reshape_to_an_ambiguous_shape_raises(shape, reshape_to):
+    with pytest.raises(ValueError, match=r'reshape|unknown dimension'):
+        validate_array(np.zeros(shape), reshape_to=reshape_to)
+
+
+def test_family_validators_return_an_array_of_the_right_shape_itself():
+    vector, points, number = np.zeros(3), np.zeros((4, 3)), np.array(1.5)
+    assert validate_array3(vector) is vector
+    assert validate_arrayN(vector) is vector
+    assert validate_arrayNx3(points) is points
+    assert validate_number(number, to_list=False) is number
+    assert validate_array3((1.0, 2.0, 3.0)).base is None

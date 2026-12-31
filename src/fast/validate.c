@@ -260,10 +260,18 @@ static PyObject *array_core(PyObject *const *a)
         if (n < 0) {
             DECLINE;
         }
-        int same = PyTuple_Check(a[A_RESHAPE]) && n == PyArray_NDIM(array);
+        /* A shape the array already has, with at most one size left to infer, changes nothing */
+        int same = n == PyArray_NDIM(array), inferred = 0, empty = 0;
         for (int i = 0; same && i < n; i++) {
-            same = dims[i] == PyArray_DIM(array, i);
+            if (dims[i] == -1) {
+                inferred++;
+            }
+            else {
+                same = dims[i] == PyArray_DIM(array, i);
+                empty |= dims[i] == 0;
+            }
         }
+        same = same && inferred <= 1 && !(inferred && empty);
         /* A list or tuple cannot show that a one-dimensional array was reshaped to itself */
         if ((to_tuple_ || to_list_) && PyArray_CheckExact(array) && n == 1 &&
             PyArray_NDIM(array) == 1 && (dims[0] == -1 || dims[0] == PyArray_DIM(array, 0))) {
