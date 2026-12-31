@@ -133,6 +133,7 @@ static PyObject *array_core(PyObject *const *a)
             same = dims[i] == PyArray_DIM(array, i);
         }
         if (!same) {
+            npy_intp before = PyArray_SIZE(array);
             /* A subclass goes through np.broadcast_to itself, with subok=True */
             PyObject *broadcast =
                 PyArray_CheckExact(array)
@@ -147,6 +148,10 @@ static PyObject *array_core(PyObject *const *a)
             }
             out = broadcast;
             array = (PyArrayObject *)out;
+            /* Broadcasting to more elements repeats them, which Python reports */
+            if (unique && PyArray_SIZE(array) > before) {
+                DECLINE;
+            }
         }
     }
 
