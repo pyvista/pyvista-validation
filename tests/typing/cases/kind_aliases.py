@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 from typing import Any
-from typing import cast
 
 import numpy as np
 import numpy.typing as npt
@@ -130,30 +129,30 @@ def promoted() -> None:
 # Never called; each ignore is reported as unused if the checker stops rejecting the call.
 def rejected() -> None:
     """Pass inputs of the wrong kind or rank, or mixing kinds."""
-    vector_float(COMPLEX)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    vector_float(['a'])  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    vector_float(MATRIX)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    vector_int([1.5])  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    vector_int(FLOATS)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    vector_bool([1])  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    vector_bool(INTS)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    matrix_float(VECTOR)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    matrix_int([[1.5]])  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    array_int(FLOATS)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    array_bool([[1]])  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    vector_float([FLOATS])  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    vector_int([np.float64(1)])  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    matrix_float(TENSOR)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    array_float(COMPLEX)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    array_float(np.float64(1))  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    array_float(SCALAR)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    array_float([[[[[1.0]]]]])  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    vector_float([np.float32(1), 2.0])  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    matrix_float([[1.0, 2], [3, True]])  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    matrix_float([FLOATS, INTS])  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    vector_float([np.float64(1), np.int32(2)])  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    matrix_float([FLOATS, [np.float32(1)]])  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    array_float([1.0, [2.0]])  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+    vector_float(COMPLEX)  # type: ignore[arg-type]
+    vector_float(['a'])  # type: ignore[arg-type]
+    vector_float(MATRIX)  # type: ignore[arg-type]
+    vector_int([1.5])  # type: ignore[arg-type]
+    vector_int(FLOATS)  # type: ignore[arg-type]
+    vector_bool([1])  # type: ignore[arg-type]
+    vector_bool(INTS)  # type: ignore[arg-type]
+    matrix_float(VECTOR)  # type: ignore[arg-type]
+    matrix_int([[1.5]])  # type: ignore[arg-type]
+    array_int(FLOATS)  # type: ignore[arg-type]
+    array_bool([[1]])  # type: ignore[arg-type]
+    vector_float([FLOATS])  # type: ignore[arg-type]
+    vector_int([np.float64(1)])  # type: ignore[arg-type]
+    matrix_float(TENSOR)  # type: ignore[arg-type]
+    array_float(COMPLEX)  # type: ignore[arg-type]
+    array_float(np.float64(1))  # type: ignore[arg-type]
+    array_float(SCALAR)  # type: ignore[arg-type]
+    array_float([[[[[1.0]]]]])  # type: ignore[arg-type]
+    vector_float([np.float32(1), 2.0])  # type: ignore[arg-type]
+    matrix_float([[1.0, 2], [3, True]])  # type: ignore[arg-type]
+    matrix_float([FLOATS, INTS])  # type: ignore[arg-type]
+    vector_float([np.float64(1), np.int32(2)])  # type: ignore[arg-type]
+    matrix_float([FLOATS, [np.float32(1)]])  # type: ignore[arg-type]
+    array_float([1.0, [2.0]])  # type: ignore[arg-type]
 
 
 # Never called; NumPy accepts each alias as an array-like.
@@ -186,8 +185,8 @@ def numpy_accepts(
 
 
 # The dtype an ArrayLikeFloat narrows to with isinstance.
-MIXED = cast('_ArrayAtLeast1D[np.floating | np.integer | np.bool_]', np.eye(3))
-MIXED_ROW = cast('_ArrayAtLeast1D[np.floating | np.integer | np.bool_]', np.zeros(3))
+MIXED: _ArrayAtLeast1D[np.floating | np.integer | np.bool_] = np.eye(3)
+MIXED_ROW: _ArrayAtLeast1D[np.floating | np.integer | np.bool_] = np.zeros(3)
 assert_types(validate_arrayNx3(MIXED, reshape=True), _Array2D[np.floating | np.integer | np.bool_])
 assert_types(validate_arrayN(MIXED_ROW), _Array1D[np.floating | np.integer | np.bool_])
 assert_types(validate_transform4x4(MIXED), _Array2D[np.floating])

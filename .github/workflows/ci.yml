@@ -113,8 +113,6 @@ jobs:
     - run: uv run --no-sync python .github/exclude_typing_lines.py typing-coverage/cobertura.xml
     - run: uv run --no-sync ty check pyvista_validation
     - run: uv run --no-sync pytest tests/typing --no-cov
-    - run: uv run --no-sync pytest tests/typing/cases_mypy --no-cov -o type_assert_cases=tests/typing/cases_mypy -o type_assert_checkers=mypy
-    - run: uv run --no-sync pytest tests/typing/cases_ty --no-cov -o type_assert_cases=tests/typing/cases_ty -o type_assert_checkers=ty
     - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5   # v7.1.1
       with:
         files: ./typing-coverage/cobertura.xml

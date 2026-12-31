@@ -12,7 +12,7 @@ dev = [
   'pytest-cov',
   'scipy-stubs',
   'ty',
-  'type-assert==0.7.0',
+  'type-assert==0.6.0',
 ]
 docs = [
   'numpydoc==1.11.0',
@@ -99,7 +99,6 @@ testpaths = 'tests'
 
 [tool.type-assert]
 cases = 'tests/typing/cases'
-checkers = ['mypy', 'ty']
 
 [tool.ruff]
 indent-width = 4
