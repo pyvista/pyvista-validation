@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 import os
 
 from helpers import ids
@@ -50,4 +51,4 @@ CASES = {
 def test_pyvista(benchmark, case) -> None:
     """Time one PyVista operation."""
     function, args, kwargs = case
-    benchmark(function, *args, **kwargs)
+    benchmark(partial(function, *args, **kwargs))

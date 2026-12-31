@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 from helpers import ids
 import numpy as np
 import pytest
@@ -108,4 +110,4 @@ else:
 def test_function(benchmark, case) -> None:
     """Time one public function."""
     function, args, kwargs = case
-    benchmark(function, *args, **kwargs)
+    benchmark(partial(function, *args, **kwargs))

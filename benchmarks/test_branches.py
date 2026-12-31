@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 from helpers import ids
 from helpers import swallow
 import numpy as np
@@ -850,7 +852,7 @@ else:
 def test_passing(benchmark, case) -> None:
     """Time one call that returns."""
     function, args, kwargs = case
-    benchmark(function, *args, **kwargs)
+    benchmark(partial(function, *args, **kwargs))
 
 
 @pytest.mark.parametrize('case', FAILING.values(), ids=ids(FAILING))
