@@ -37,6 +37,7 @@ from pyvista_validation import check_sorted
 from pyvista_validation import check_string
 from pyvista_validation import check_subdtype
 from pyvista_validation import check_type
+from pyvista_validation import check_unique
 from pyvista_validation import validate_array
 from pyvista_validation import validate_array3
 from pyvista_validation import validate_arrayN
@@ -2416,6 +2417,148 @@ class ArrayLike:
 def test_array_input_does_not_resolve_optional_dependencies(function, make, unresolved_lazy_names):
     function(make())
     assert not any(name in vars(_lazy_import) for name in LAZY_NAMES)
+
+
+@pytest.mark.parametrize(
+    'array',
+    [
+        [3, 1, 2],
+        (0.5, 1.5),
+        np.array([[1, 2], [3, 4]]),
+        ['a', 'b'],
+        [0.0, np.nan],
+        [1, 1.5],
+        [0.1 + 0.2, 0.3],
+        [],
+        [7],
+        5,
+        np.array(5.0),
+    ],
+    ids=repr,
+)
+def test_check_unique(array):
+    assert check_unique(array) is array
+
+
+@pytest.mark.parametrize(
+    'array',
+    [
+        [1, 2, 1],
+        [0.5, 0.5],
+        np.array([[1, 2], [3, 1]]),
+        ['a', 'b', 'a'],
+        [1, 1.0],
+        [0.0, -0.0],
+        [np.inf, np.inf],
+        [True, True],
+        [0.0, np.nan, np.nan],
+        np.array([np.nan, 1.0, np.nan], dtype=np.float32),
+        [complex(np.nan, 0), complex(np.nan, 0)],
+    ],
+    ids=repr,
+)
+def test_check_unique_raises(array):
+    with pytest.raises(ValueError, match=r'^Array must not contain duplicate values\.$'):
+        check_unique(array)
+    with pytest.raises(ValueError, match=r'^Coordinates must not contain duplicate values\.$'):
+        check_unique(array, name='Coordinates')
+
+
+@pytest.mark.parametrize(
+    'array',
+    [
+        [0.0, np.nan, np.nan],
+        np.array([np.nan, 1.0, np.nan], dtype=np.float32),
+        np.array([np.nan, np.nan], dtype=np.float16),
+        [complex(np.nan, 0), complex(np.nan, 0)],
+    ],
+    ids=repr,
+)
+def test_check_unique_equal_nan(array):
+    assert check_unique(array, equal_nan=False) is array
+    with pytest.raises(ValueError, match='must not contain duplicate values'):
+        check_unique(array, equal_nan=True)
+
+
+def test_check_unique_equal_nan_keeps_other_duplicates():
+    with pytest.raises(ValueError, match='must not contain duplicate values'):
+        check_unique([1.0, np.nan, 1.0], equal_nan=False)
+
+
+def _unique_cases():
+    """Return arrays of many dtypes, with and without duplicates and NaN."""
+    rng = np.random.default_rng(0)
+    distinct = rng.permutation(12)
+    repeated = rng.integers(0, 4, 12)
+    cases = {}
+    for label, values in (('distinct', distinct), ('repeated', repeated)):
+        for dtype in ('int8', 'uint64', 'float16', 'float64', 'complex128', 'U3', 'S3', '>i4'):
+            cases[f'{label}-{dtype}'] = values.astype(dtype)
+        cases[f'{label}-bool'] = values[:2].astype(bool)
+        cases[f'{label}-2d'] = values.reshape(3, 4).astype(float)
+        if hasattr(np.dtypes, 'StringDType'):
+            cases[f'{label}-StringDType'] = values.astype(str).astype(np.dtypes.StringDType())
+        for dtype in ('float32', 'complex64'):
+            one_nan = values.astype(dtype)
+            one_nan[0] = np.nan
+            two_nan = one_nan.copy()
+            two_nan[-1] = np.nan
+            cases[f'{label}-{dtype}-one-nan'] = one_nan
+            cases[f'{label}-{dtype}-two-nan'] = two_nan
+    cases['distinct-words'] = np.array(['ab', 'a', 'b', 'abc', ''])
+    cases['repeated-words'] = np.array(['ab', 'a', 'b', 'abc', 'a'])
+    cases['signed-zeros'] = np.array([0.0, -0.0])
+    cases['infinities'] = np.array([np.inf, -np.inf, np.inf])
+    cases['empty'] = np.array([])
+    cases['empty-str'] = np.array([], dtype='U1')
+    cases['scalar'] = np.array(1.5)
+    return cases
+
+
+_UNIQUE_CASES = _unique_cases()
+
+
+@pytest.mark.parametrize('equal_nan', [True, False])
+@pytest.mark.parametrize('array', _UNIQUE_CASES.values(), ids=_UNIQUE_CASES)
+def test_check_unique_matches_numpy_unique(array, equal_nan):
+    duplicated = np.unique(array, equal_nan=equal_nan).size != array.size
+    if duplicated:
+        with pytest.raises(ValueError, match='must not contain duplicate values'):
+            check_unique(array, equal_nan=equal_nan)
+    else:
+        assert check_unique(array, equal_nan=equal_nan) is array
+
+
+@pytest.mark.parametrize(
+    ('validator', 'value', 'kwargs'),
+    [
+        (validate_array, (1, 2, 2), {'to_tuple': True}),
+        (validate_array, [0.5, 0.5], {'to_list': True}),
+        (validate_array3, 2.5, {'broadcast': True, 'to_tuple': True}),
+        (validate_array, 2.5, {'broadcast_to': (2,), 'dtype_out': int, 'to_list': True}),
+    ],
+)
+def test_must_be_unique_small_input(validator, value, kwargs):
+    with pytest.raises(ValueError, match='must not contain duplicate values'):
+        validator(value, must_be_unique=True, **kwargs)
+
+
+def test_must_be_unique_small_input_passes():
+    assert validate_array((1, 2, 3), must_be_unique=True, to_tuple=True) == (1, 2, 3)
+
+
+def test_validate_array_must_be_unique():
+    assert validate_array([3.0, 1.0, 2.0], must_be_unique=True).tolist() == [3.0, 1.0, 2.0]
+    assert validate_arrayN((0, 1, 2), must_be_unique=True, to_tuple=True) == (0, 1, 2)
+    assert validate_array([1, 1], must_be_unique=False).tolist() == [1, 1]
+    with pytest.raises(ValueError, match='must not contain duplicate values'):
+        validate_array([np.nan, np.nan], must_be_unique=True, must_be_finite=False)
+    with pytest.raises(ValueError, match=r'^x must not contain duplicate values\.$'):
+        validate_array([1.0, 2.0, 1.0], must_be_unique=True, name='x')
+    with pytest.raises(ValueError, match='must not contain duplicate values'):
+        validate_arrayN([0, 1, 1], must_be_unique=True)
+    with pytest.raises(ValueError, match='must not contain duplicate values'):
+        validate_array3(1.0, broadcast=True, must_be_unique=True)
 
 
 HUGE = 2**70

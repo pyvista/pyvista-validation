@@ -177,6 +177,7 @@ Pass `name=` to any function to control how the input is described in that messa
 | `check_string` | Check if an object is an instance of `str`. |
 | `check_subdtype` | Check if an input's data-type is a subtype of another data-type or data-types. |
 | `check_type` | Check if an object is one of the given type or types. |
+| `check_unique` | Check if an array's values are all different. |
 
 Every function has a full docstring with parameters and examples.
 

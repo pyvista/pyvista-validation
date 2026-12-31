@@ -199,6 +199,8 @@ RANGES = [
 @pytest.mark.parametrize('array', ARRAYS.values(), ids=ARRAYS)
 def test_value_checks_agree(array, pure):
     assert_same(pyvista_validation.check_finite, pure.check_finite, array)
+    for equal_nan in (True, False):
+        assert_same(pyvista_validation.check_unique, pure.check_unique, array, equal_nan=equal_nan)
     assert_same(pyvista_validation.check_nonnegative, pure.check_nonnegative, array)
     for strict in (True, False):
         assert_same(pyvista_validation.check_integer, pure.check_integer, array, strict=strict)
@@ -245,6 +247,7 @@ def validate_array_kwargs(rng, array):
         'must_be_real': bool(pick([True, True, False])),
         'must_be_integer': bool(pick([False, True])),
         'must_be_sorted': pick([False, True, {'ascending': False}, {'strict': True, 'axis': 0}]),
+        'must_be_unique': pick([None, None, False, True]),
         'must_be_in_range': pick([None, [0, 1], [-2, 2**63], [1, 0]]),
         'strict_lower_bound': bool(pick([False, True])),
         'strict_upper_bound': bool(pick([False, True])),

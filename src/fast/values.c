@@ -711,6 +711,53 @@ static int sorted_ok(PyArrayObject *array, int ascending, int strict, PyObject *
     return result;
 }
 
+/* ---- Unique ----------------------------------------------------------------------------- */
+
+/* check_unique: whether no two elements are equal, NaN equal to NaN with `equal_nan`. 1, 0,
+ * or -1 to fall back. */
+static int unique_ok(PyArrayObject *array, int equal_nan)
+{
+    int typenum = PyArray_TYPE(array);
+    if (!values_supported(typenum) || !PyArray_ISNOTSWAPPED(array)) {
+        return -1;
+    }
+    npy_intp n = PyArray_SIZE(array);
+    if (n < 2) {
+        return 1;
+    }
+    /* A sorted copy puts equal elements side by side, with every NaN at the end */
+    PyObject *sorted = PyArray_Flatten(array, NPY_CORDER);
+    if (sorted == NULL || PyArray_Sort((PyArrayObject *)sorted, 0, NPY_QUICKSORT) < 0) {
+        PyErr_Clear();
+        Py_XDECREF(sorted);
+        return -1;
+    }
+    const char *p = PyArray_BYTES((PyArrayObject *)sorted);
+    size_t itemsize = (size_t)PyArray_ITEMSIZE(array);
+    int unique = 1;
+    for (npy_intp k = 1; unique && k < n; k++) {
+        const char *here = p + (size_t)k * itemsize, *before = here - itemsize;
+        if (typenum == NPY_DOUBLE) {
+            npy_double x = ((const npy_double *)p)[k], y = ((const npy_double *)p)[k - 1];
+            unique = x != y && !(equal_nan && x != x && y != y);
+        }
+        else if (typenum == NPY_FLOAT) {
+            npy_float x = ((const npy_float *)p)[k], y = ((const npy_float *)p)[k - 1];
+            unique = x != y && !(equal_nan && x != x && y != y);
+        }
+        else if (typenum == NPY_HALF) {
+            float x = half_to_float(((const npy_uint16 *)p)[k]);
+            float y = half_to_float(((const npy_uint16 *)p)[k - 1]);
+            unique = x != y && !(equal_nan && x != x && y != y);
+        }
+        else {
+            unique = memcmp(here, before, itemsize) != 0;
+        }
+    }
+    Py_DECREF(sorted);
+    return unique;
+}
+
 /* must_be_sorted: True for the defaults or a dict of check_sorted's keywords. 1, or 0 when
  * Python would raise or the fast path does not read it. */
 static int read_sorted_spec(PyObject *spec, int *ascending, int *strict, PyObject **axis)

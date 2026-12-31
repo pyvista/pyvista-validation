@@ -2,6 +2,8 @@
 
 static const char *const ARRAY_NAME_NAMES[] = {"array", "name"};
 static params FINITE_PARAMS = {ARRAY_NAME_NAMES, NULL, 2, 1, 1};
+static const char *const UNIQUE_NAMES[] = {"array", "equal_nan", "name"};
+static params UNIQUE_PARAMS = {UNIQUE_NAMES, NULL, 3, 1, 1};
 static params NONNEGATIVE_PARAMS = {ARRAY_NAME_NAMES, NULL, 2, 1, 1};
 static const char *const INTEGER_NAMES[] = {"array", "strict", "name"};
 static params INTEGER_PARAMS = {INTEGER_NAMES, NULL, 3, 1, 1};
@@ -36,6 +38,29 @@ static PyObject *fast_check_finite(PyObject *const *args, Py_ssize_t nargs, PyOb
     }
     values_spec spec = {0, 1, 0, 0, 0};
     return checked(a[0], &spec);
+}
+
+static PyObject *fast_check_unique(PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
+{
+    PyObject *a[3];
+    if (bind(&UNIQUE_PARAMS, args, nargs, kwnames, a) < 0 || a[0] == NULL) {
+        RETURN_FALLBACK;
+    }
+    int equal_nan = truth(a[1], 1);
+    if (equal_nan < 0) {
+        PyErr_Clear();
+        RETURN_FALLBACK;
+    }
+    PyObject *array = any_array(a[0]);
+    if (array == FALLBACK) {
+        return array;
+    }
+    int ok = unique_ok((PyArrayObject *)array, equal_nan);
+    Py_DECREF(array);
+    if (ok != 1) {
+        RETURN_FALLBACK;
+    }
+    return Py_NewRef(a[0]);
 }
 
 static PyObject *fast_check_nonnegative(PyObject *const *args, Py_ssize_t nargs,
