@@ -1,0 +1,40 @@
+name: CodSpeed
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Lets CodSpeed start runs on past commits to build up the history.
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  benchmarks:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write   # OIDC authentication with CodSpeed
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+    - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7   # v10.2.0
+      with:
+        enable-cache: false
+    - run: uv sync --no-default-groups --group benchmark --extra all --python 3.14
+    - name: Confirm the C extension built
+      run: uv run --no-sync python -c "from pyvista_validation import _accelerate; assert _accelerate.enabled"
+    - uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16   # v5.8.3
+      with:
+        mode: simulation
+          # Once with the C fast paths and once with the pure Python implementations.
+        run: >-
+          uv run --no-sync pytest benchmarks --codspeed --no-cov &&
+          PYVISTA_VALIDATION_ACCELERATE=false uv run --no-sync pytest benchmarks --codspeed --no-cov

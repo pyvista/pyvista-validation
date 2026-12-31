@@ -1,5 +1,7 @@
 # pyvista-validation
 
+[![CodSpeed](https://img.shields.io/endpoint?url=https://codspeed.io/badge.json)](https://app.codspeed.io/pyvista/pyvista-validation?utm_source=badge)
+
 Validate and standardize array-like input.
 
 These are the input validation functions developed for
@@ -189,6 +191,19 @@ PyVista's own core test suite against it on every change.
 
 One PyVista-specific helper, `_validate_color_sequence`, was not moved: it is built on
 `pyvista.plotting`'s `Color` class and stays with PyVista.
+
+## Benchmarks
+
+`benchmarks/test_benchmarks.py` runs the cases of `benchmarks/bench.py` and
+`benchmarks/bench_small.py` as [pytest-codspeed](https://codspeed.io/docs/benchmarks/python)
+benchmarks. [CodSpeed](https://app.codspeed.io/pyvista/pyvista-validation) runs them in CI on
+every pull request and push to `main`, once with the C extension and once with
+`PYVISTA_VALIDATION_ACCELERATE=false`, and reports any change in performance on the pull request.
+To run them locally:
+
+```bash
+uv run --group benchmark pytest benchmarks --codspeed --no-cov
+```
 
 ## License
 
