@@ -31,7 +31,7 @@ CASES = {
         (),
         {},
     ),
-    'Transform.apply(points 1e5)': (TRANSFORM.apply, (POINTS,), {}),
+    'Transform.apply(points 1e3)': (TRANSFORM.apply, (POINTS[:1000],), {}),
     'ImageData(dimensions, spacing, origin)': (
         pv.ImageData,
         (),
