@@ -2416,3 +2416,52 @@ class ArrayLike:
 def test_array_input_does_not_resolve_optional_dependencies(function, make, unresolved_lazy_names):
     function(make())
     assert not any(name in vars(_lazy_import) for name in LAZY_NAMES)
+
+
+HUGE = 2**70
+
+
+@pytest.mark.parametrize('number', [HUGE, -HUGE, 2**64, -(2**63) - 1])
+def test_huge_int_passes_checks_unchanged(number):
+    assert check_finite(number) is number
+    assert check_integer(number) is number
+    assert check_real(number) is number
+    assert check_range(number, [-np.inf, np.inf]) is number
+    assert validate_number(number) == number
+    assert type(validate_number(number)) is int
+    assert validate_array(number, to_tuple=True) == number
+    assert validate_array3(number, broadcast=True, to_tuple=True) == (number,) * 3
+    assert validate_array3(number, broadcast=True, to_list=True) == [number] * 3
+    assert validate_number(number, dtype_out=float) == float(number)
+
+
+def test_huge_int_fails_value_checks_with_value_error():
+    with pytest.raises(ValueError, match='must all be greater than 1'):
+        check_greater_than(-HUGE, 1)
+    with pytest.raises(ValueError, match='must all be less than 1'):
+        check_less_than(HUGE, 1)
+    with pytest.raises(ValueError, match='must all be greater than or equal to 0'):
+        check_nonnegative(-HUGE)
+    with pytest.raises(ValueError, match='must all be greater than or equal to 1'):
+        validate_number(-HUGE, must_be_in_range=[1, np.inf])
+    with pytest.raises(ValueError, match='must all be less than or equal to'):
+        validate_arrayN_unsigned(HUGE)
+    with pytest.raises(ValueError, match='must all be greater than 1'):
+        check_greater_than(1, HUGE)
+    with pytest.raises(ValueError, match='must all be less than or equal to 3'):
+        validate_dimensionality(HUGE)
+
+
+@pytest.mark.parametrize(
+    'kwargs',
+    [{}, {'dtype_out': int}, {'dtype_out': np.uint8}, {'to_list': True, 'dtype_out': int}],
+)
+def test_huge_int_cannot_be_an_integer_array(kwargs):
+    with pytest.raises(TypeError, match='Object arrays are not supported'):
+        validate_array(HUGE, **kwargs)
+
+
+@pytest.mark.parametrize('value', [10**400, [HUGE, 1], (HUGE,)])
+def test_huge_int_beyond_float_or_in_a_sequence_is_rejected(value):
+    with pytest.raises(TypeError, match='Object arrays are not supported'):
+        validate_array(value, to_list=True)
