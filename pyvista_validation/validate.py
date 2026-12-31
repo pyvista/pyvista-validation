@@ -827,11 +827,15 @@ def validate_array(
     # Process output
     if _is_huge_int(arr) and (dtype_out is None or not np.issubdtype(dtype_out, np.floating)):
         # No integer array holds the value: only a list or tuple returns it unchanged
-        if dtype_out is not None or not (to_tuple or to_list):
+        if dtype_out not in (None, int) or not (to_tuple or to_list):
             raise _object_array_error(arr)
         listed: object = np.full(arr_out.shape, arr, dtype=object).tolist()
         return cast('_AnyArrayOut', _to_tuple(listed) if to_tuple else listed)
-    if dtype_out is not None:
+    # A list or tuple of an unsigned array already holds Python ints
+    if dtype_out is not None and not (
+        dtype_out is int and arr_out.dtype.kind == 'u' and (to_tuple or to_list)
+    ):
+        _check_unsigned_fits(arr_out, dtype_out, name)
         # Copy was done earlier, so don't do it again here
         arr_out = _astype(arr_out, dtype_out)
     if to_tuple:
@@ -2173,6 +2177,21 @@ def _integer_max(dtype: _DTypeLike, /) -> int:
 def _asarray_any(obj: object, /) -> npt.NDArray[np.generic[object]]:
     """Convert any object to an array, typing what NumPy leaves as ``Any``."""
     return cast('npt.NDArray[np.generic[object]]', np.asarray(obj))
+
+
+def _check_unsigned_fits(array: npt.NDArray[Any], dtype: _DTypeLike, name: str, /) -> None:
+    """Raise if an unsigned array holds a value that a signed integer ``dtype`` cannot."""
+    if array.dtype.kind != 'u' or not array.size:
+        return
+    target = np.dtype(dtype)
+    if target.kind != 'i':
+        return
+    limit = int(np.iinfo(cast('np.dtype[np.signedinteger[Any]]', target)).max)
+    if int(array.max()) > limit:
+        msg = (
+            f'{name} values must all be less than or equal to {limit} to have dtype {target.name}.'
+        )
+        raise ValueError(msg)
 
 
 def _astype(array: npt.NDArray[_AnyScalar], dtype: _DTypeLike, /) -> npt.NDArray[_AnyScalar]:

@@ -417,6 +417,10 @@ static PyObject *array_core(PyObject *const *a)
     }
 
     if (GIVEN(a[A_DTYPE_OUT])) {
+        /* An unsigned value may not fit the output type, which Python checks */
+        if (PyTypeNum_ISUNSIGNED(PyArray_TYPE(array))) {
+            DECLINE;
+        }
         PyObject *cast = cast_to(array, a[A_DTYPE_OUT]);
         Py_DECREF(out);
         if (cast == FALLBACK) {

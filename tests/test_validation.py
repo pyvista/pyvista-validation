@@ -2597,11 +2597,46 @@ def test_huge_int_fails_value_checks_with_value_error():
 
 @pytest.mark.parametrize(
     'kwargs',
-    [{}, {'dtype_out': int}, {'dtype_out': np.uint8}, {'to_list': True, 'dtype_out': int}],
+    [{}, {'dtype_out': int}, {'dtype_out': np.uint8}, {'to_list': True, 'dtype_out': np.int64}],
 )
 def test_huge_int_cannot_be_an_integer_array(kwargs):
     with pytest.raises(TypeError, match='Object arrays are not supported'):
         validate_array(HUGE, **kwargs)
+
+
+@pytest.mark.parametrize('number', [2**63, 2**64 - 1, 2**64, 10**30, -(10**30), -(2**63) - 1])
+@pytest.mark.parametrize('kwargs', [{}, {'must_be_integer': True}, {'must_be_finite': False}])
+def test_int_beyond_int64_keeps_its_value_as_python_int(number, kwargs):
+    assert validate_number(number, dtype_out=int, **kwargs) == number
+    assert validate_array(number, dtype_out=int, to_list=True, **kwargs) == number
+    assert validate_array3(number, broadcast=True, dtype_out=int, to_tuple=True) == (number,) * 3
+
+
+@pytest.mark.parametrize(('number', 'passes'), [(2**63, True), (10**30, True), (-(10**30), False)])
+def test_int_beyond_int64_is_range_checked_with_dtype_out_int(number, passes):
+    kwargs = {'dtype_out': int, 'must_be_integer': True, 'must_be_in_range': [1, np.inf]}
+    if passes:
+        assert validate_number(number, **kwargs) == number
+    else:
+        with pytest.raises(ValueError, match='must all be greater than or equal to 1'):
+            validate_number(number, **kwargs)
+
+
+@pytest.mark.parametrize('array', [[2**63], np.array([1, 2**64 - 1], dtype=np.uint64)])
+@pytest.mark.parametrize('dtype_out', [int, np.int64, np.int8])
+def test_unsigned_beyond_signed_dtype_out_raises(array, dtype_out):
+    match = 'x values must all be less than or equal to .* to have dtype int'
+    with pytest.raises(ValueError, match=match):
+        validate_array(array, dtype_out=dtype_out, name='x')
+
+
+def test_unsigned_within_signed_dtype_out_is_cast():
+    out = validate_array(np.array([1, 2], dtype=np.uint64), dtype_out=int)
+    assert out.dtype == np.dtype(int)
+    assert out.tolist() == [1, 2]
+    assert validate_array(np.uint64(2**63), dtype_out=int, to_list=True) == 2**63
+    as_float = validate_array(np.array([2**63], dtype=np.uint64), dtype_out=float)
+    assert as_float.tolist() == [2.0**63]
 
 
 @pytest.mark.parametrize('value', [10**400, [HUGE, 1], (HUGE,)])
