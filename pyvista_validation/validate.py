@@ -781,7 +781,11 @@ def validate_array(
         check_ndim(arr_out, ndim=must_have_ndim, name=name)
 
     # Do reshape _after_ checking shape to prevent unexpected reshaping
-    if reshape_to is not None and _changes_shape(arr_out.shape, reshape_to):
+    if (
+        reshape_to is not None
+        and arr_out.shape != reshape_to
+        and _changes_shape(arr_out.shape, reshape_to)
+    ):
         arr_out = arr_out.reshape(reshape_to)
     if broadcast_to is not None and arr_out.shape != broadcast_to:
         arr_out = np.broadcast_to(arr_out, broadcast_to, subok=True)
@@ -2174,16 +2178,13 @@ def validate_dimensionality(
 
 def _changes_shape(shape: tuple[int, ...], reshape_to: object, /) -> bool:
     """Return whether reshaping an array of this shape gives it another shape."""
-    target = reshape_to if isinstance(reshape_to, tuple) else (reshape_to,)
-    if len(target) != len(shape) or not all(
-        isinstance(size, (int, np.integer)) for size in target
-    ):
+    if not isinstance(reshape_to, tuple):
+        return len(shape) != 1 or (reshape_to != -1 and shape[0] != reshape_to)
+    if len(reshape_to) != len(shape) or -1 not in reshape_to:
         return True
-    inferred = [size == -1 for size in target]
-    fixed = [size for size, free in zip(shape, inferred, strict=True) if not free]
-    if fixed != [size for size, free in zip(target, inferred, strict=True) if not free]:
-        return True
-    return sum(inferred) > 1 or (any(inferred) and 0 in fixed)
+    i = reshape_to.index(-1)
+    same = shape[:i] == reshape_to[:i] and shape[i + 1 :] == reshape_to[i + 1 :]
+    return not same or 0 in reshape_to
 
 
 def _integer_max(dtype: _DTypeLike, /) -> int:

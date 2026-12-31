@@ -19,7 +19,7 @@ static params SORTED_PARAMS = {SORTED_NAMES, NULL, 5, 1, 1};
 static PyObject *checked(PyObject *input, const values_spec *spec)
 {
     small s;
-    if (read_small(input, &s)) {
+    if (!PyArray_Check(input) && read_small(input, &s)) {
         if (s.integer ? check_int64(s.i, s.n, 1, spec) : check_double(s.d, s.n, 1, spec)) {
             return Py_NewRef(input);
         }
