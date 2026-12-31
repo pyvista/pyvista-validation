@@ -2823,6 +2823,11 @@ def test_integers_beyond_one_integer_dtype_stay_exact_in_a_sequence(values, dtyp
     assert isinstance(tupled, tuple)
 
 
+def test_dtype_out_that_cannot_be_hashed():
+    fields = [('a', 'i4')]
+    assert validate_array([1.0, 2.0], dtype_out=fields).dtype == np.dtype(fields)
+
+
 def test_integers_beyond_one_integer_dtype_as_an_array():
     values = [2**63 + 1, -1]
     assert validate_array(values).dtype == np.float64

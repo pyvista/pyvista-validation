@@ -101,10 +101,30 @@ static int read_range(PyObject *const *a, values_spec *spec)
     return 1;
 }
 
-/* Whether every element of a real array survives a cast to `dtype`: 1, or 0 when an element
- * is beyond an integer `dtype` or the check is left to Python. */
-static int integer_cast_ok(PyArrayObject *array, PyObject *dtype)
+/* Whether a float64 array made from a list or tuple may hold integers beyond int64, which
+ * Python returns exactly in a list or tuple. */
+static int may_hold_huge_integers(PyObject *input, PyArrayObject *array)
 {
+    if (!(PyList_Check(input) || PyTuple_Check(input)) || PyArray_TYPE(array) != NPY_DOUBLE ||
+        PyArray_SIZE(array) == 0) {
+        return 0;
+    }
+    values_spec spec = {0, 0, 0, 1, 1};
+    spec.low.kind = spec.high.kind = BOUND_DOUBLE;
+    spec.low.d = -ldexp(1.0, 63);
+    spec.high.d = ldexp(1.0, 63);
+    spec.strict_low = spec.strict_high = 1;
+    return values_ok(array, &spec) != 1;
+}
+
+/* Whether every element of `array`, made from `input`, leaves through a cast to `dtype` as
+ * NumPy casts it: 1, or 0 when an integer `dtype` cannot hold an element, the input may hold
+ * integers that only Python keeps exact, or the check is left to Python. */
+static int integer_cast_ok(PyObject *input, PyArrayObject *array, PyObject *dtype)
+{
+    if (dtype == (PyObject *)&PyFloat_Type) {
+        return 1;
+    }
     PyArray_Descr *descr = NULL;
     if (!PyArray_DescrConverter(dtype, &descr)) {
         PyErr_Clear();
@@ -118,6 +138,10 @@ static int integer_cast_ok(PyArrayObject *array, PyObject *dtype)
         return 1;
     }
     int is_unsigned = PyTypeNum_ISUNSIGNED(to);
+    /* Only uint64 holds integers that a float64 array made from a sequence may have rounded */
+    if (is_unsigned && bits == 64 && may_hold_huge_integers(input, array)) {
+        return 0;
+    }
     values_spec spec = {0, 0, 0, 1, 1};
     if (PyTypeNum_ISFLOAT(from)) {
         /* A float is truncated toward zero, so the bounds are the integers one step outside */
@@ -141,22 +165,6 @@ static int integer_cast_ok(PyArrayObject *array, PyObject *dtype)
         }
     }
     return values_ok(array, &spec) == 1;
-}
-
-/* Whether a float64 array made from a list or tuple may hold integers beyond int64, which
- * Python returns exactly in a list or tuple. */
-static int may_hold_huge_integers(PyObject *input, PyArrayObject *array)
-{
-    if (!(PyList_Check(input) || PyTuple_Check(input)) || PyArray_TYPE(array) != NPY_DOUBLE ||
-        PyArray_SIZE(array) == 0) {
-        return 0;
-    }
-    values_spec spec = {0, 0, 0, 1, 1};
-    spec.low.kind = spec.high.kind = BOUND_DOUBLE;
-    spec.low.d = -ldexp(1.0, 63);
-    spec.high.d = ldexp(1.0, 63);
-    spec.strict_low = spec.strict_high = 1;
-    return values_ok(array, &spec) != 1;
 }
 
 /* validate_array of small input as a list, tuple or number, without an array: a new
@@ -405,13 +413,12 @@ static PyObject *array_core(PyObject *const *a)
     }
 
     /* Integers beyond int64 leave exactly, which Python does from the sequence itself */
-    int exact_out = GIVEN(a[A_DTYPE_OUT]) ? a[A_DTYPE_OUT] != (PyObject *)&PyFloat_Type
-                                           : to_tuple_ || to_list_;
-    if (exact_out && may_hold_huge_integers(a[A_ARR], array)) {
+    if (!GIVEN(a[A_DTYPE_OUT]) && (to_tuple_ || to_list_) &&
+        may_hold_huge_integers(a[A_ARR], array)) {
         DECLINE;
     }
     if (GIVEN(a[A_DTYPE_OUT])) {
-        if (!integer_cast_ok(array, a[A_DTYPE_OUT])) {
+        if (!integer_cast_ok(a[A_ARR], array, a[A_DTYPE_OUT])) {
             DECLINE;
         }
         PyObject *cast = cast_to(array, a[A_DTYPE_OUT]);
