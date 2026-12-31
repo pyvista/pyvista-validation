@@ -711,7 +711,10 @@ def validate_array(
 
     dtype_out : DTypeLike, optional
         Set the data-type of the returned array. By default, the
-        ``dtype`` is inferred from the input data.
+        ``dtype`` is inferred from the input data. Unsigned values that a
+        signed integer type cannot hold raise a ``ValueError``. With the
+        builtin ``int`` and ``to_list`` or ``to_tuple``, integers beyond 64
+        bits are returned unchanged.
 
     as_any : bool, default: True
         Allow subclasses of ``np.ndarray`` to pass through. Otherwise, a
@@ -827,7 +830,7 @@ def validate_array(
     # Process output
     if _is_huge_int(arr) and (dtype_out is None or not np.issubdtype(dtype_out, np.floating)):
         # No integer array holds the value: only a list or tuple returns it unchanged
-        if dtype_out not in (None, int) or not (to_tuple or to_list):
+        if not (dtype_out is None or dtype_out is int) or not (to_tuple or to_list):
             raise _object_array_error(arr)
         listed: object = np.full(arr_out.shape, arr, dtype=object).tolist()
         return cast('_AnyArrayOut', _to_tuple(listed) if to_tuple else listed)
@@ -2186,8 +2189,8 @@ def _check_unsigned_fits(array: npt.NDArray[Any], dtype: _DTypeLike, name: str, 
     out = np.dtype(dtype)
     if out.kind != 'i':
         return
-    limit = int(np.iinfo(cast('np.dtype[np.signedinteger[Any]]', out)).max)
-    if int(array.max()) > limit:
+    limit = _integer_max(out)
+    if (array > limit).any():
         msg = f'{name} values must all be less than or equal to {limit} to have dtype {out.name}.'
         raise ValueError(msg)
 

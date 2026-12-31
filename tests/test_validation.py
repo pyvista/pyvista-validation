@@ -2630,6 +2630,50 @@ def test_unsigned_beyond_signed_dtype_out_raises(array, dtype_out):
         validate_array(array, dtype_out=dtype_out, name='x')
 
 
+@pytest.mark.parametrize(
+    ('unsigned', 'signed', 'limit'),
+    [(np.uint8, np.int8, 127), (np.uint16, np.int16, 32767), (np.uint64, np.int64, 2**63 - 1)],
+)
+def test_unsigned_to_signed_dtype_out_at_the_limit(unsigned, signed, limit):
+    out = validate_array(np.array([1, limit], dtype=unsigned), dtype_out=signed)
+    assert out.dtype == np.dtype(signed)
+    assert out.tolist() == [1, limit]
+    match = f'x values must all be less than or equal to {limit} to have dtype {signed.__name__}.'
+    with pytest.raises(ValueError, match=re.escape(match)):
+        validate_array(np.array([1, limit + 1], dtype=unsigned), dtype_out=signed, name='x')
+
+
+def test_unsigned_to_signed_dtype_out_without_values():
+    empty = validate_array(np.array([], dtype=np.uint8), dtype_out=np.int8)
+    assert empty.dtype == np.int8
+    assert empty.size == 0
+    masked = np.ma.masked_array(np.array([1, 200], dtype=np.uint8), mask=[True, True])
+    assert validate_array(masked, dtype_out=np.int8).dtype == np.int8
+
+
+@pytest.mark.parametrize('dtype_out', [float, np.uint8, np.uint64])
+def test_unsigned_to_other_dtype_out_is_cast(dtype_out):
+    out = validate_array(np.array([1, 2], dtype=np.uint8), dtype_out=dtype_out)
+    assert out.dtype == np.dtype(dtype_out)
+    assert out.tolist() == [1, 2]
+
+
+@pytest.mark.parametrize(
+    'dtype_out', [np.int64, np.dtype(np.int64), np.dtype(int), 'int64', 'int']
+)
+def test_only_builtin_int_keeps_an_int_beyond_int64(dtype_out):
+    with pytest.raises(TypeError, match='Object arrays are not supported'):
+        validate_array(HUGE, dtype_out=dtype_out, to_list=True)
+    with pytest.raises(TypeError, match='Object arrays are not supported'):
+        validate_number(HUGE, dtype_out=dtype_out)
+
+
+@pytest.mark.parametrize('value', [2**63, 2**64 - 1])
+def test_sequence_of_unsigned_beyond_int64_keeps_its_values(value):
+    assert validate_array([value], dtype_out=int, to_list=True) == [value]
+    assert validate_array([value, value], dtype_out=int, to_tuple=True) == (value, value)
+
+
 def test_unsigned_within_signed_dtype_out_is_cast():
     out = validate_array(np.array([1, 2], dtype=np.uint64), dtype_out=int)
     assert out.dtype == np.dtype(int)

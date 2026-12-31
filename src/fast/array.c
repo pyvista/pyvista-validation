@@ -342,12 +342,17 @@ static int subdtype_ok(PyArray_Descr *descr, PyObject *base)
 
 /* ---- Output ------------------------------------------------------------------------------ */
 
-/* ndarray.astype(dtype, copy=False): the array itself unless the dtype differs. */
+/* ndarray.astype(dtype, copy=False), or the fallback for an unsigned array and a signed dtype. */
 static PyObject *cast_to(PyArrayObject *array, PyObject *dtype)
 {
     PyArray_Descr *descr = NULL;
     if (!PyArray_DescrConverter(dtype, &descr)) {
         PyErr_Clear();
+        RETURN_FALLBACK;
+    }
+    /* An unsigned value may not fit a signed type, which Python checks */
+    if (PyTypeNum_ISUNSIGNED(PyArray_TYPE(array)) && PyTypeNum_ISSIGNED(descr->type_num)) {
+        Py_DECREF(descr);
         RETURN_FALLBACK;
     }
     PyObject *out = PyArray_FromArray(array, descr, NPY_ARRAY_FORCECAST);
