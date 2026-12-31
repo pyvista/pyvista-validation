@@ -18,6 +18,13 @@ static params SORTED_PARAMS = {SORTED_NAMES, NULL, 5, 1, 1};
 /* The input itself when every element passes the spec, else FALLBACK. */
 static PyObject *checked(PyObject *input, const values_spec *spec)
 {
+    small s;
+    if (!PyArray_Check(input) && read_small(input, &s)) {
+        if (s.integer ? check_int64(s.i, s.n, 1, spec) : check_double(s.d, s.n, 1, spec)) {
+            return Py_NewRef(input);
+        }
+        RETURN_FALLBACK;
+    }
     PyObject *array = any_array(input);
     if (array == FALLBACK) {
         return array;

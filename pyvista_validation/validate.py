@@ -782,7 +782,11 @@ def validate_array(
         check_ndim(arr_out, ndim=must_have_ndim, name=name)
 
     # Do reshape _after_ checking shape to prevent unexpected reshaping
-    if reshape_to is not None and arr_out.shape != reshape_to:
+    if (
+        reshape_to is not None
+        and arr_out.shape != reshape_to
+        and _changes_shape(arr_out.shape, reshape_to)
+    ):
         arr_out = arr_out.reshape(reshape_to)
     if broadcast_to is not None and arr_out.shape != broadcast_to:
         arr_out = np.broadcast_to(arr_out, broadcast_to, subok=True)
@@ -2171,6 +2175,17 @@ def validate_dimensionality(
     return cast(
         '_DimensionalityOut', validate_array(cast('npt.NDArray[_Scalar]', value), **kwargs)
     )
+
+
+def _changes_shape(shape: tuple[int, ...], reshape_to: object, /) -> bool:
+    """Return whether reshaping an array of this shape gives it another shape."""
+    if not isinstance(reshape_to, tuple):
+        return len(shape) != 1 or (reshape_to != -1 and shape[0] != reshape_to)
+    if len(reshape_to) != len(shape) or -1 not in reshape_to:
+        return True
+    i = reshape_to.index(-1)
+    same = shape[:i] == reshape_to[:i] and shape[i + 1 :] == reshape_to[i + 1 :]
+    return not same or 0 in reshape_to
 
 
 def _integer_max(dtype: _DTypeLike, /) -> int:
