@@ -711,7 +711,10 @@ def validate_array(
 
     dtype_out : DTypeLike, optional
         Set the data-type of the returned array. By default, the
-        ``dtype`` is inferred from the input data.
+        ``dtype`` is inferred from the input data. Unsigned values that a
+        signed integer type cannot hold raise a ``ValueError``. With the
+        builtin ``int`` and ``to_list`` or ``to_tuple``, integers beyond 64
+        bits are returned unchanged.
 
     as_any : bool, default: True
         Allow subclasses of ``np.ndarray`` to pass through. Otherwise, a
@@ -827,11 +830,15 @@ def validate_array(
     # Process output
     if _is_huge_int(arr) and (dtype_out is None or not np.issubdtype(dtype_out, np.floating)):
         # No integer array holds the value: only a list or tuple returns it unchanged
-        if dtype_out is not None or not (to_tuple or to_list):
+        if not (dtype_out is None or dtype_out is int) or not (to_tuple or to_list):
             raise _object_array_error(arr)
         listed: object = np.full(arr_out.shape, arr, dtype=object).tolist()
         return cast('_AnyArrayOut', _to_tuple(listed) if to_tuple else listed)
-    if dtype_out is not None:
+    # A list or tuple of an unsigned array already holds Python ints
+    if dtype_out is not None and not (
+        dtype_out is int and arr_out.dtype.kind == 'u' and (to_tuple or to_list)
+    ):
+        _check_unsigned_fits(arr_out, dtype_out, name)
         # Copy was done earlier, so don't do it again here
         arr_out = _astype(arr_out, dtype_out)
     if to_tuple:
@@ -2173,6 +2180,19 @@ def _integer_max(dtype: _DTypeLike, /) -> int:
 def _asarray_any(obj: object, /) -> npt.NDArray[np.generic[object]]:
     """Convert any object to an array, typing what NumPy leaves as ``Any``."""
     return cast('npt.NDArray[np.generic[object]]', np.asarray(obj))
+
+
+def _check_unsigned_fits(array: npt.NDArray[Any], dtype: _DTypeLike, name: str, /) -> None:
+    """Raise if an unsigned array holds a value that a signed integer ``dtype`` cannot."""
+    if array.dtype.kind != 'u' or not array.size:
+        return
+    out = np.dtype(dtype)
+    if out.kind != 'i':
+        return
+    limit = _integer_max(out)
+    if (array > limit).any():
+        msg = f'{name} values must all be less than or equal to {limit} to have dtype {out.name}.'
+        raise ValueError(msg)
 
 
 def _astype(array: npt.NDArray[_AnyScalar], dtype: _DTypeLike, /) -> npt.NDArray[_AnyScalar]:
