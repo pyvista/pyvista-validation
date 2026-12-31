@@ -101,39 +101,45 @@ static int read_dims(PyObject *spec, npy_intp *dims, npy_intp lowest)
     return (int)n;
 }
 
-/* Whether the array has one shape spec, -1 standing for any size. 1, 0, or -1 to fall back. */
-static int shape_matches(PyArrayObject *array, PyObject *spec)
+/* Whether a shape has one shape spec, -1 standing for any size. 1, 0, or -1 to fall back. */
+static int shape_matches(const npy_intp *shape, int ndim, PyObject *spec)
 {
     npy_intp dims[MAXDIMS];
     int n = read_dims(spec, dims, -1);
     if (n < 0) {
         return -1;
     }
-    if (n != PyArray_NDIM(array)) {
+    if (n != ndim) {
         return 0;
     }
     for (int i = 0; i < n; i++) {
-        if (dims[i] != -1 && dims[i] != PyArray_DIM(array, i)) {
+        if (dims[i] != -1 && dims[i] != shape[i]) {
             return 0;
         }
     }
     return 1;
 }
 
-/* check_shape: a shape spec, or a list of them of which one must match. */
-static int shape_ok(PyArrayObject *array, PyObject *spec)
+/* check_shape on a shape: a shape spec, or a list of them of which one must match. */
+static int dims_ok(const npy_intp *shape, int ndim, PyObject *spec)
 {
     if (!PyList_Check(spec)) {
-        return shape_matches(array, spec);
+        return shape_matches(shape, ndim, spec);
     }
     Py_ssize_t n = PyList_Size(spec);
     for (Py_ssize_t i = 0; i < n; i++) {
-        int match = shape_matches(array, PyList_GetItem(spec, i));
+        int match = shape_matches(shape, ndim, PyList_GetItem(spec, i));
         if (match != 0) {
             return match;
         }
     }
     return 0;
+}
+
+/* check_shape on an array. */
+static int shape_ok(PyArrayObject *array, PyObject *spec)
+{
+    return dims_ok(PyArray_DIMS(array), PyArray_NDIM(array), spec);
 }
 
 /* Read the numbers an array-like holds as doubles, for the small specs that name sizes.

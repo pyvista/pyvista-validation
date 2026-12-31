@@ -416,6 +416,91 @@ def test_families_agree(name, flags, pure):
             assert_same(fast, slow, value, **kwargs)
 
 
+class FloatSubclass(float):
+    """A float subclass, which the small-input path leaves to NumPy."""
+
+
+# What the small-input path reads without NumPy, at its limits, and what it must leave alone.
+SMALL_INPUTS = [
+    1.5, 3, -0.0, float('nan'), float('inf'), 2**31 - 1, 2**31, -(2**31), -(2**31) - 1,
+    2**53 + 1, 2**63 - 1, 2**63, -(2**63), -(2**63) - 1, 2**64, True, np.float64(1.5),
+    FloatSubclass(1.5), (1.0, 2.0, 3.0), [1.0, 2.0, 3.0], (1, 2, 3), (1, 2.5, 3), (0.0, -0.0, 1.0),
+    (3.0, 2.0, 1.0), (1.0, float('nan'), 3.0), (1.0, float('-inf'), 3.0), (1.5, 2.5, -3.5),
+    (-1, 2, 3), (2**31 - 1, 0, 1), (2**31, 0, 1), (2147483647.5, 0.0, 1.0), (2147483648.0, 0, 1),
+    (-2147483648.5, 0.0, 1.0), (-2147483649.0, 0, 1), (2**53 + 1, 0, 1), (2**53 + 1, 0.5, 1),
+    (2**63 - 1, 0, 1), (2**63, 0, 1), (2**64, 0.5, 1), (1e300, 0.0, 1.0), (True, 2, 3),
+    (1, np.float64(2), 3), (1, np.int8(2), 3), (1.0, FloatSubclass(2), 3.0), (1.0, '2', 3.0),
+    (1.0, None, 3.0), (1.0, 2j, 3.0), ((1.0, 2.0, 3.0),), ([1.0], [2.0], [3.0]),
+    (1.0, (2.0,), 3.0), (), [], (7.0,), [7], (0, 9, 0, 9, 0, 9), (0.0, 9.0, 0.0, 9.0, 0.0, 9.5),
+    tuple(range(16)), tuple(range(17)), [0.5] * 16, [0.5] * 17,
+]  # fmt: skip
+SMALL_OPTIONS = {
+    'must_have_shape': [(), 3, (3,), (-1,), -1, [(), (1,), 3], (1, 3), [3.0], 'x'],
+    'must_have_ndim': [0, 1, [0, 1], 2, 1.5],
+    'must_have_dtype': [np.floating, int],
+    'must_have_length': [3, [1, 3, 6], 2, 2.5],
+    'must_have_min_length': [0, 3, 4],
+    'must_have_max_length': [2, 3, 20],
+    'must_be_nonnegative': [True],
+    'must_be_finite': [True],
+    'must_be_real': [False],
+    'must_be_integer': [True],
+    'must_be_sorted': [True, {'ascending': False}],
+    'must_be_in_range': [[0, 10], [-(2**31), 2**31], [1, 0], [0.5, 2.5]],
+    'strict_lower_bound': [True],
+    'strict_upper_bound': [True],
+    'reshape_to': [-1, (-1,), 3, (3,), (), 1, (1, 3), (3, 1), 0, 1.5],
+    'broadcast_to': [3, (3,), (), 1, (1,), 16, 17, (2, 3), 0, 'x'],
+    'dtype_out': [float, int, np.float64, 'float32', bool, np.uint8, 'x'],
+    'as_any': [False],
+    'copy': [True],
+    'to_list': [True],
+    'to_tuple': [True],
+}
+
+
+def layout(result):
+    """Return what tells a view from an array that owns its data."""
+    if not isinstance(result, np.ndarray):
+        return None
+    return result.base is None, result.flags.owndata, result.flags.c_contiguous
+
+
+@pytest.mark.parametrize('value', SMALL_INPUTS, ids=repr)
+def test_small_input_agrees(value, pure):
+    rng = random.Random(repr(value))
+    families = [(name, flags) for name, flags in FAMILIES if name != 'validate_dimensionality']
+    for round_ in range(150):
+        name, flags = rng.choice([('validate_array', {}), *families])
+        fast, slow = getattr(pyvista_validation, name), getattr(pure, name)
+        kwargs = {
+            key: rng.choice(choices)
+            for key, choices in SMALL_OPTIONS.items()
+            if rng.random() < (0.5 if key in ('to_list', 'to_tuple') else 0.07)
+        }
+        if round_ == 0:
+            kwargs = {}
+        for flag, choices in flags.items():
+            kwargs[flag] = rng.choice(choices)
+        assert_same(fast, slow, value, **kwargs)
+        expected, actual = outcome(slow, value, **kwargs), outcome(fast, value, **kwargs)
+        if expected[0] == 'returned':
+            assert layout(actual[1]) == layout(expected[1]), (name, kwargs)
+
+
+def test_small_input_is_not_shared_with_the_result():
+    """A list or tuple that passes validation comes back as a new object."""
+    for value in ((1.0, 2.0, 3.0), [1.0, 2.0, 3.0], (1, 2, 3), [1, 2, 3]):
+        for to_list in (True, False):
+            result = pyvista_validation.validate_array3(
+                value, to_list=to_list, to_tuple=not to_list
+            )
+            assert type(result) is (list if to_list else tuple)
+            assert result is not value
+            assert result == type(result)(value)
+            assert [type(item) for item in result] == [type(item) for item in value]
+
+
 def transform_inputs():
     """Return the inputs the transform validators take, and some they reject."""
     inputs = [

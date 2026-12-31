@@ -56,6 +56,223 @@ enum {
 static params ARRAY_PARAMS = {ARRAY_NAMES, NULL, A_COUNT, 1, 1};
 static PyObject *THREE_BY_THREE, *TRANSFORM_SHAPES;
 
+/* ---- Small input ------------------------------------------------------------------------ */
+
+#define SMALL 16
+
+/* A Python float or int, or a flat tuple or list of them, read without building an array. */
+typedef struct {
+    npy_intp n;         /* how many elements */
+    int ndim;           /* 0 for a number, 1 for a sequence */
+    int integer;        /* whether every element is an int, as NumPy types the array */
+    double d[SMALL];    /* the elements as float64 */
+    npy_int64 i[SMALL]; /* the elements as int64, when every one is an int */
+} small;
+
+/* The type NumPy gives an array of Python ints and whether it is 32 bits wide, set once at
+ * import. */
+static int default_int, default_int_is_narrow;
+
+/* Ask NumPy for the type of an array of Python ints. */
+static int find_default_int(void)
+{
+    PyObject *zero = PyLong_FromLong(0);
+    PyObject *array = zero == NULL ? NULL : PyArray_FromAny(zero, NULL, 0, 0, 0, NULL);
+    Py_XDECREF(zero);
+    if (array == NULL) {
+        return -1;
+    }
+    default_int = PyArray_TYPE((PyArrayObject *)array);
+    default_int_is_narrow = PyArray_ITEMSIZE((PyArrayObject *)array) == 4;
+    Py_DECREF(array);
+    return 0;
+}
+
+/* Read one element. 0 for anything but an exact float or an exact int that fits int64. */
+static int read_small_item(PyObject *item, small *s, npy_intp k)
+{
+    if (PyFloat_CheckExact(item)) {
+        s->d[k] = PyFloat_AsDouble(item);
+        s->integer = 0;
+        return 1;
+    }
+    if (!PyLong_CheckExact(item)) {
+        return 0;
+    }
+    int overflow;
+    long long value = PyLong_AsLongLongAndOverflow(item, &overflow);
+    if (overflow != 0) {
+        return 0;
+    }
+    s->i[k] = value;
+    s->d[k] = (double)value;
+    return 1;
+}
+
+/* Read `obj` into `s`. 0 when it is not small input, which then goes through NumPy. */
+static int read_small(PyObject *obj, small *s)
+{
+    s->integer = 1;
+    if (PyTuple_CheckExact(obj) || PyList_CheckExact(obj)) {
+        int is_tuple = PyTuple_CheckExact(obj);
+        Py_ssize_t n = is_tuple ? PyTuple_Size(obj) : PyList_Size(obj);
+        if (n < 1 || n > SMALL) {
+            return 0;
+        }
+        for (Py_ssize_t k = 0; k < n; k++) {
+            PyObject *item = is_tuple ? PyTuple_GetItem(obj, k) : PyList_GetItem(obj, k);
+            if (!read_small_item(item, s, k)) {
+                return 0;
+            }
+        }
+        s->n = n;
+        s->ndim = 1;
+        return 1;
+    }
+    s->n = 1;
+    s->ndim = 0;
+    return read_small_item(obj, s, 0);
+}
+
+/* The array NumPy makes of small input: a new reference, or NULL with no error set. */
+static PyObject *small_array(const small *s)
+{
+    npy_intp n = s->n;
+    int narrow = s->integer && default_int_is_narrow;
+    for (npy_intp k = 0; narrow && k < n; k++) {
+        /* NumPy widens the array for an int beyond the default integer */
+        if (s->i[k] < NPY_MIN_INT32 || s->i[k] > NPY_MAX_INT32) {
+            return NULL;
+        }
+    }
+    PyObject *array = PyArray_SimpleNew(s->ndim, &n, s->integer ? default_int : NPY_DOUBLE);
+    if (array == NULL) {
+        PyErr_Clear();
+        return NULL;
+    }
+    void *data = PyArray_DATA((PyArrayObject *)array);
+    if (!s->integer) {
+        memcpy(data, s->d, (size_t)n * sizeof(double));
+    }
+    else if (!narrow) {
+        memcpy(data, s->i, (size_t)n * sizeof(npy_int64));
+    }
+    else {
+        for (npy_intp k = 0; k < n; k++) {
+            ((npy_int32 *)data)[k] = (npy_int32)s->i[k];
+        }
+    }
+    return array;
+}
+
+/* must_be_in_range and the bound flags, added to `spec`. 0 to fall back. */
+static int read_range(PyObject *const *a, values_spec *spec)
+{
+    int strict_low = truth(a[A_STRICT_LOWER], 0), strict_high = truth(a[A_STRICT_UPPER], 0);
+    if (strict_low < 0 || strict_high < 0 || !range_bounds(a[A_RANGE], &spec->low, &spec->high)) {
+        PyErr_Clear();
+        return 0;
+    }
+    spec->low_set = spec->high_set = 1;
+    spec->strict_low = strict_low;
+    spec->strict_high = strict_high;
+    return 1;
+}
+
+/* validate_array of small input as a list, tuple or number, without an array: a new
+ * reference, NULL with no error set for a call that goes through NumPy instead, or NULL
+ * with the error set when memory runs out. */
+static PyObject *small_core(PyObject *const *a, small *s, values_spec *spec, int as_tuple)
+{
+    /* Only `float` and `int` are converted here, and only as NumPy defines the conversion */
+    PyObject *dtype_out = GIVEN(a[A_DTYPE_OUT]) ? a[A_DTYPE_OUT] : NULL;
+    int to_float = dtype_out == (PyObject *)&PyFloat_Type;
+    int to_int = dtype_out == (PyObject *)&PyLong_Type;
+    if (dtype_out != NULL && !to_float && !to_int) {
+        return NULL;
+    }
+
+    if (GIVEN(a[A_SHAPE]) && dims_ok(&s->n, s->ndim, a[A_SHAPE]) != 1) {
+        return NULL;
+    }
+    if (GIVEN(a[A_NDIM]) && number_in(s->ndim, a[A_NDIM], 0) != 1) {
+        return NULL;
+    }
+    npy_intp dims[MAXDIMS];
+    if (GIVEN(a[A_RESHAPE])) {
+        /* A single element to a number, or the elements to one dimension */
+        int n = read_dims(a[A_RESHAPE], dims, -1);
+        if (!(n == 0 && s->n == 1) && !(n == 1 && (dims[0] == -1 || dims[0] == s->n))) {
+            return NULL;
+        }
+        s->ndim = n;
+    }
+    if (GIVEN(a[A_BROADCAST])) {
+        /* The shape as it is, or a single element repeated along one dimension */
+        int n = read_dims(a[A_BROADCAST], dims, 0);
+        if (n == 1 && s->n == 1 && dims[0] >= 1 && dims[0] <= SMALL) {
+            for (npy_intp k = 1; k < dims[0]; k++) {
+                s->d[k] = s->d[0];
+                s->i[k] = s->i[0];
+            }
+            s->n = dims[0];
+            s->ndim = 1;
+        }
+        else if (n != s->ndim || (n == 1 && dims[0] != s->n)) {
+            return NULL;
+        }
+    }
+    if ((GIVEN(a[A_LENGTH]) || GIVEN(a[A_MIN_LENGTH]) || GIVEN(a[A_MAX_LENGTH])) &&
+        length_checks(s->n, GIVEN(a[A_LENGTH]) ? a[A_LENGTH] : NULL,
+                      GIVEN(a[A_MIN_LENGTH]) ? a[A_MIN_LENGTH] : NULL,
+                      GIVEN(a[A_MAX_LENGTH]) ? a[A_MAX_LENGTH] : NULL) != 1) {
+        return NULL;
+    }
+
+    if (GIVEN(a[A_RANGE]) && !read_range(a, spec)) {
+        return NULL;
+    }
+    if ((spec->nonnegative || spec->finite || spec->integer || spec->low_set) &&
+        !(s->integer ? check_int64(s->i, s->n, 1, spec) : check_double(s->d, s->n, 1, spec))) {
+        return NULL;
+    }
+
+    int integer = s->integer;
+    if (to_int) {
+        /* Within int32 every platform's `int` holds the value and truncation is defined */
+        for (npy_intp k = 0; k < s->n; k++) {
+            if (!(s->d[k] > -2147483649.0 && s->d[k] < 2147483648.0)) {
+                return NULL;
+            }
+            if (!integer) {
+                s->i[k] = (npy_int64)s->d[k];
+            }
+        }
+        integer = 1;
+    }
+    else if (to_float) {
+        integer = 0;
+    }
+
+    if (s->ndim == 0) {
+        return integer ? PyLong_FromLongLong(s->i[0]) : PyFloat_FromDouble(s->d[0]);
+    }
+    PyObject *out = as_tuple ? PyTuple_New(s->n) : PyList_New(s->n);
+    for (npy_intp k = 0; out != NULL && k < s->n; k++) {
+        PyObject *item = integer ? PyLong_FromLongLong(s->i[k]) : PyFloat_FromDouble(s->d[k]);
+        if (item == NULL) {
+            Py_CLEAR(out);
+        }
+        else if (as_tuple) {
+            PyTuple_SetItem(out, k, item);
+        }
+        else {
+            PyList_SetItem(out, k, item);
+        }
+    }
+    return out;
+}
+
 /* validate_array on bound arguments: a new reference, FALLBACK, or NULL. */
 static PyObject *array_core(PyObject *const *a)
 {
@@ -75,7 +292,22 @@ static PyObject *array_core(PyObject *const *a)
         RETURN_FALLBACK;
     }
 
-    PyObject *out = as_array(a[A_ARR], as_any, copy);
+    /* Small input that leaves as a list, tuple or number needs no array */
+    values_spec spec = {nonnegative, finite, integer, 0, 0};
+    small s;
+    int is_small = read_small(a[A_ARR], &s);
+    if (is_small && (to_tuple_ || to_list_) && !sorted_ && !GIVEN(a[A_DTYPE])) {
+        small scratch = s;
+        PyObject *direct = small_core(a, &scratch, &spec, to_tuple_);
+        if (direct != NULL || PyErr_Occurred()) {
+            return direct;
+        }
+    }
+
+    PyObject *out = is_small ? small_array(&s) : NULL;
+    if (out == NULL) {
+        out = as_array(a[A_ARR], as_any, copy);
+    }
     if (out == FALLBACK) {
         return out;
     }
@@ -109,6 +341,11 @@ static PyObject *array_core(PyObject *const *a)
         int same = PyTuple_Check(a[A_RESHAPE]) && n == PyArray_NDIM(array);
         for (int i = 0; same && i < n; i++) {
             same = dims[i] == PyArray_DIM(array, i);
+        }
+        /* A list or tuple cannot show that a one-dimensional array was reshaped to itself */
+        if ((to_tuple_ || to_list_) && PyArray_CheckExact(array) && n == 1 &&
+            PyArray_NDIM(array) == 1 && (dims[0] == -1 || dims[0] == PyArray_DIM(array, 0))) {
+            same = 1;
         }
         if (!same) {
             PyArray_Dims shape = {dims, n};
@@ -164,16 +401,8 @@ static PyObject *array_core(PyObject *const *a)
     }
 
     /* The element-wise checks, one pass */
-    values_spec spec = {nonnegative, finite, integer, 0, 0};
-    if (GIVEN(a[A_RANGE])) {
-        int strict_low = truth(a[A_STRICT_LOWER], 0), strict_high = truth(a[A_STRICT_UPPER], 0);
-        if (strict_low < 0 || strict_high < 0 || !range_bounds(a[A_RANGE], &spec.low, &spec.high)) {
-            PyErr_Clear();
-            DECLINE;
-        }
-        spec.low_set = spec.high_set = 1;
-        spec.strict_low = strict_low;
-        spec.strict_high = strict_high;
+    if (GIVEN(a[A_RANGE]) && !read_range(a, &spec)) {
+        DECLINE;
     }
     if ((spec.nonnegative || spec.finite || spec.integer || spec.low_set) &&
         values_ok(array, &spec) != 1) {
@@ -202,12 +431,14 @@ static PyObject *array_core(PyObject *const *a)
         array = (PyArrayObject *)out;
     }
     if (to_tuple_ || to_list_) {
+        /* The list of a one-dimensional array holds no lists to convert in turn */
+        int flat = PyArray_CheckExact(array) && PyArray_NDIM(array) == 1;
         PyObject *list = to_list(array);
         Py_DECREF(out);
         if (list == NULL || !to_tuple_) {
             return list;
         }
-        PyObject *tuple = to_tuple(list);
+        PyObject *tuple = flat ? PyList_AsTuple(list) : to_tuple(list);
         Py_DECREF(list);
         return tuple;
     }

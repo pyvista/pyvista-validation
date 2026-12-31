@@ -320,7 +320,7 @@ PyMODINIT_FUNC PyInit__fast(void)
         cache.np_broadcast_to == NULL || cache.np_generic == NULL) {
         return NULL;
     }
-    if (build_specs() < 0) {
+    if (build_specs() < 0 || find_default_int() < 0) {
         return NULL;
     }
     for (size_t i = 0; i < sizeof(ALL_PARAMS) / sizeof(ALL_PARAMS[0]); i++) {
