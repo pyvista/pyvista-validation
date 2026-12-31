@@ -837,3 +837,23 @@ def test_value_checks_agree_on_byte_order(dtype, values, pure):
             pyvista_validation.validate_array, pure.validate_array, swapped,
             must_be_in_range=[0, 1.5], must_be_finite=True,
         )  # fmt: skip
+
+
+CAST_DTYPES = [np.int8, np.int32, np.int64, np.uint8, np.uint64, int]
+CAST_INPUTS = [
+    [127, -128], [128], [-129], [255.9], [-0.9], [-1.0], (2**31, 0), [2.0**63], [-(2.0**63)],
+    [2.0**64], [np.nan], [np.inf], [1e300], np.array([300]), np.array([-1], dtype=np.int8),
+    np.array([200], dtype=np.uint8), np.array([2**63], dtype=np.uint64),
+    np.array([128.5], dtype=np.float32), np.array([1.0, 2.0], dtype='>f8'), np.array([]),
+    [2**63 + 1, -1], (2**64 - 1, 0), [[2**63 + 1, -1], [0, 5]], [2**63 + 1, 1.5], [2**64, 1],
+]  # fmt: skip
+
+
+@pytest.mark.parametrize('dtype_out', [None, float, *CAST_DTYPES])
+@pytest.mark.parametrize('output', [{}, {'to_list': True}, {'to_tuple': True}])
+def test_integer_dtype_out_agrees(dtype_out, output, pure):
+    for values in CAST_INPUTS:
+        assert_same(
+            pyvista_validation.validate_array, pure.validate_array, values,
+            dtype_out=dtype_out, must_be_finite=False, **output,
+        )  # fmt: skip
