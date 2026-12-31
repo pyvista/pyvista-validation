@@ -2775,7 +2775,7 @@ BEYOND = [
     (np.int64, np.array([2**63], dtype=np.uint64), 'less than or equal to 9223372036854775807'),
     (np.uint64, [2.0**64], 'less than or equal to 18446744073709551615'),
     (np.uint64, [-1], 'greater than or equal to 0'),
-    (int, [1e300], 'less than or equal to 9223372036854775807'),
+    (int, [1e300], f'less than or equal to {np.iinfo(int).max}'),
 ]
 
 
