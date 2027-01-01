@@ -1876,7 +1876,6 @@ def test_object_whose_class_cannot_be_read_agrees(pure):
         assert_same(getattr(pyvista_validation, name), getattr(pure, name), BadClass())
 
 
-@pytest.mark.skipif(sys.maxsize < 2**32, reason='a 32-bit NumPy makes no array this large')
 def test_arrays_too_large_to_copy_agree(pure):
     fast, slow = pyvista_validation, pure
     # Views of one element, whose copy no memory can hold
