@@ -191,10 +191,6 @@ static int integer_cast_ok(PyObject *input, PyArrayObject *array, const out_dtyp
         return 1;
     }
     int is_unsigned = PyTypeNum_ISUNSIGNED(to);
-    /* Only uint64 holds integers that a float64 array made from a sequence may have rounded */
-    if (is_unsigned && bits == 64 && may_hold_huge_integers(input, array)) {
-        return 0;
-    }
     values_spec spec = {0, 0, 0, 1, 1};
     if (PyTypeNum_ISFLOAT(from)) {
         /* A float must be a whole number strictly inside the integers one step outside */
@@ -205,6 +201,12 @@ static int integer_cast_ok(PyObject *input, PyArrayObject *array, const out_dtyp
         spec.strict_low = is_unsigned || bits != 64;
         spec.high.d = span;
         spec.strict_high = 1;
+        /* A float64 array made from a sequence may hold an integer that it rounded */
+        if (bits == 64 && from == NPY_DOUBLE && (PyList_Check(input) || PyTuple_Check(input))) {
+            spec.high.d = ldexp(1.0, 53);
+            spec.low.d = is_unsigned ? -1.0 : -spec.high.d;
+            spec.strict_low = 1;
+        }
     }
     else {
         spec.low.kind = BOUND_INT;
