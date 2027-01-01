@@ -168,6 +168,31 @@ static Py_ssize_t read_numbers(PyObject *spec, double **numbers, PyObject **hold
     return PyArray_SIZE((PyArrayObject *)doubles);
 }
 
+/* Whether `value` is among the exact ints of a list or tuple, when a double holds every one of
+ * them exactly: 1, 0, or -1 for any other spec. */
+static int plain_ints_hold(PyObject *spec, npy_intp value)
+{
+    int is_list = PyList_CheckExact(spec);
+    if (!is_list && !PyTuple_CheckExact(spec)) {
+        return -1;
+    }
+    Py_ssize_t n = is_list ? PyList_Size(spec) : PyTuple_Size(spec);
+    int found = n > 0 ? 0 : -1;
+    for (Py_ssize_t i = 0; i < n; i++) {
+        PyObject *item = is_list ? PyList_GetItem(spec, i) : PyTuple_GetItem(spec, i);
+        if (!PyLong_CheckExact(item)) {
+            return -1;
+        }
+        int overflow;
+        long long v = PyLong_AsLongLongAndOverflow(item, &overflow);
+        if (overflow != 0 || v <= -(1LL << 53) || v >= (1LL << 53)) {
+            return -1;
+        }
+        found |= v == value;
+    }
+    return found;
+}
+
 /* Whether `value` is among the numbers of `spec`, the way `value in np.atleast_1d(spec)`
  * decides it. 1, 0, or -1 to fall back. */
 static int number_in(npy_intp value, PyObject *spec, int whole)
@@ -179,6 +204,10 @@ static int number_in(npy_intp value, PyObject *spec, int whole)
             return -1;
         }
         return v == value;
+    }
+    int among = plain_ints_hold(spec, value);
+    if (among >= 0) {
+        return among;
     }
     double *numbers;
     PyObject *holder;

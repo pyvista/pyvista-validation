@@ -208,6 +208,17 @@ for option in ('must_be_finite', 'must_be_in_range', 'must_be_finite must_be_in_
         **LARGE_CHECKS[option],
     )
 
+# The options of validate_array that are settled without an array, or without a second one.
+passes(
+    'validate_array must_have_ndim list: tuple', pv.validate_array, VECTOR, must_have_ndim=[1, 2]
+)
+passes(
+    'validate_array must_have_length list to_tuple: tuple',
+    pv.validate_array,
+    VECTOR,
+    must_have_length=[3, 6, 12],
+    to_tuple=True,
+)
 
 # Each check of validate_array, on input that fails it.
 VIOLATIONS: dict[str, tuple[object, dict[str, object]]] = {
@@ -414,12 +425,14 @@ fails('check_shape: array of another shape', pv.check_shape, ARRAY, 2)
 fails('check_shape list of shapes: array of another shape', pv.check_shape, ARRAY, [(), (2,)])
 passes('check_ndim: array', pv.check_ndim, ARRAY, 1)
 passes('check_ndim sequence: 2-d array', pv.check_ndim, MATRIX, (1, 2))
+passes('check_ndim list: 2-d array', pv.check_ndim, MATRIX, [1, 2])
 passes('check_ndim: tuple', pv.check_ndim, VECTOR, 1)
 passes('check_ndim: float', pv.check_ndim, 1.5, 0)
 fails('check_ndim: array of another rank', pv.check_ndim, ARRAY, 2)
 fails('check_ndim sequence: array of another rank', pv.check_ndim, ARRAY, (0, 2))
 passes('check_length exact_length: tuple', pv.check_length, VECTOR, exact_length=3)
 passes('check_length exact_length sequence: tuple', pv.check_length, VECTOR, exact_length=(2, 3))
+passes('check_length exact_length list: tuple', pv.check_length, VECTOR, exact_length=[2, 3])
 passes('check_length min_length: tuple', pv.check_length, VECTOR, min_length=1)
 passes('check_length max_length: tuple', pv.check_length, VECTOR, max_length=5)
 passes('check_length min and max: array', pv.check_length, ARRAY, min_length=1, max_length=5)

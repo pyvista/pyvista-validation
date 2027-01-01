@@ -1014,6 +1014,35 @@ def test_integer_array_value_checks_agree(dtype, pure):
                 )  # fmt: skip
 
 
+NUMBER_LISTS = [
+    [0, 1], [1], (1,), [2, 3], (0, 1, 2), [3, 6, 12], [], (), [1, True], [True], [1.0], [1, 2.5],
+    [1, 2**53], [1, 2**53 - 1], [1, -(2**53)], [1, 2**70], [1, -1], [[1]], [1, None], [1, 'a'],
+    [np.int64(1)], [np.int64(3), 1], range(4), np.array([1, 3]), [1, 1, 1], [3.0, 1], [0],
+]  # fmt: skip
+
+
+@pytest.mark.parametrize('numbers', NUMBER_LISTS, ids=repr)
+def test_ndim_and_length_sequences_agree(numbers, pure):
+    arrays = [
+        1.5, (1.0, 2.0, 3.0), [1, 2, 3], np.zeros(3), np.zeros((2, 3)), np.zeros(()), [],
+        np.zeros((1, 3, 6)),
+    ]  # fmt: skip
+    fast, slow = pyvista_validation.check_length, pure.check_length
+    for array in arrays:
+        assert_identical(pyvista_validation.check_ndim, pure.check_ndim, array, numbers)
+        assert_identical(fast, slow, array, exact_length=numbers)
+        assert_identical(fast, slow, array, exact_length=numbers, allow_scalar=True)
+        for output in ({}, {'to_list': True}, {'to_tuple': True, 'dtype_out': float}):
+            assert_identical(
+                pyvista_validation.validate_array, pure.validate_array, array,
+                must_have_ndim=numbers, **output,
+            )  # fmt: skip
+            assert_identical(
+                pyvista_validation.validate_array, pure.validate_array, array,
+                must_have_length=numbers, **output,
+            )  # fmt: skip
+
+
 STRIDED_CHECKS = [
     {'must_be_finite': True}, {'must_be_nonnegative': True}, {'must_be_integer': True},
     {'must_be_in_range': [0, 100]}, {'must_be_finite': True, 'must_be_in_range': [1.0, 50.0]},
