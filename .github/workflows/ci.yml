@@ -116,10 +116,10 @@ jobs:
     - name: Confirm the C extension built
       run: uv run --no-sync python -c "from pyvista_validation import _accelerate; assert _accelerate.enabled"
     - run: uv run --no-sync pytest tests/ --ignore=tests/typing --no-cov
-    - run: uv run --no-sync gcovr --filter src/fast/ --exclude-branches-by-pattern '.*' --cobertura c-coverage.xml --txt --fail-under-line 90.2
+    - run: uv run --no-sync gcovr --filter src/fast/ --exclude-branches-by-pattern '.*' --cobertura c-coverage.xml --txt --fail-under-line 99
     - name: Patch coverage
       if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-      run: uv run --no-sync diff-cover c-coverage.xml --compare-branch "origin/$GITHUB_BASE_REF" --fail-under 90
+      run: uv run --no-sync diff-cover c-coverage.xml --compare-branch "origin/$GITHUB_BASE_REF" --fail-under 95
     - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5   # v7.1.1
       if: ${{ !cancelled() }}
       with:

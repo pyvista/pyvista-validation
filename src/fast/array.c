@@ -21,8 +21,8 @@ static PyObject *as_array(PyObject *obj, int as_any, int copy)
         PyObject *copied = PyArray_NewCopy((PyArrayObject *)array, NPY_CORDER);
         Py_DECREF(array);
         if (copied == NULL) {
-            PyErr_Clear();
-            RETURN_FALLBACK;
+            PyErr_Clear(); /* GCOV_EXCL_LINE */
+            RETURN_FALLBACK; /* GCOV_EXCL_LINE */
         }
         return copied;
     }
@@ -160,8 +160,8 @@ static Py_ssize_t read_numbers(PyObject *spec, double **numbers, PyObject **hold
                                           NPY_ARRAY_CARRAY_RO | NPY_ARRAY_FORCECAST);
     Py_DECREF(array);
     if (doubles == NULL) {
-        PyErr_Clear();
-        return -1;
+        PyErr_Clear(); /* GCOV_EXCL_LINE */
+        return -1; /* GCOV_EXCL_LINE */
     }
     *holder = doubles;
     *numbers = (double *)PyArray_DATA((PyArrayObject *)doubles);
@@ -315,12 +315,12 @@ static PyObject *broadcast_view(PyArrayObject *array, npy_intp *dims, int nd)
     PyObject *view = PyArray_NewFromDescr(&PyArray_Type, descr, nd, dims, strides,
                                           PyArray_DATA(array), 0, NULL);
     if (view == NULL) {
-        return NULL;
+        return NULL; /* GCOV_EXCL_LINE */
     }
     Py_INCREF((PyObject *)array);
     if (PyArray_SetBaseObject((PyArrayObject *)view, (PyObject *)array) < 0) {
         Py_DECREF(view);
-        return NULL;
+        return NULL; /* GCOV_EXCL_LINE */
     }
     return view;
 }
@@ -345,8 +345,8 @@ static int subdtype(PyArray_Descr *descr, PyObject *base)
     int result = PyObject_IsSubclass((PyObject *)descr->typeobj, cls);
     Py_XDECREF((PyObject *)base_descr);
     if (result < 0) {
-        PyErr_Clear();
-        return -1;
+        PyErr_Clear(); /* GCOV_EXCL_LINE */
+        return -1; /* GCOV_EXCL_LINE */
     }
     return result;
 }
@@ -457,7 +457,7 @@ static PyObject *flat_sequence(PyArrayObject *array, int as_tuple)
         PyObject *item = whole ? PyLong_FromLongLong(*(const npy_int64 *)p)
                                : PyFloat_FromDouble(*(const npy_double *)p);
         if (item == NULL) {
-            Py_CLEAR(out);
+            Py_CLEAR(out); /* GCOV_EXCL_LINE */
         }
         else if (as_tuple) {
             PyTuple_SetItem(out, k, item);
@@ -467,7 +467,7 @@ static PyObject *flat_sequence(PyArrayObject *array, int as_tuple)
         }
     }
     if (out == NULL) {
-        PyErr_Clear();
+        PyErr_Clear(); /* GCOV_EXCL_LINE */
     }
     return out;
 }
@@ -481,13 +481,13 @@ static PyObject *to_tuple(PyObject *obj)
     Py_ssize_t n = PyList_Size(obj);
     PyObject *tuple = PyTuple_New(n);
     if (tuple == NULL) {
-        return NULL;
+        return NULL; /* GCOV_EXCL_LINE */
     }
     for (Py_ssize_t i = 0; i < n; i++) {
         PyObject *item = to_tuple(PyList_GetItem(obj, i));
         if (item == NULL) {
             Py_DECREF(tuple);
-            return NULL;
+            return NULL; /* GCOV_EXCL_LINE */
         }
         PyTuple_SetItem(tuple, i, item);
     }
