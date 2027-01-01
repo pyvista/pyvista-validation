@@ -220,7 +220,7 @@ def _cast_to_numpy(
     if _is_huge_int(arr) and out.dtype.kind == 'O':
         as_float = _float_array(cast('int', arr))
         out = out if as_float is None else as_float
-    if must_be_real and not issubclass(out.dtype.type, (np.floating, np.integer)):
+    if must_be_real and out.dtype.kind not in 'iuf':
         msg = f'Array must have real numbers. Got dtype {out.dtype.type}'
         raise TypeError(msg)
     if out.dtype.kind == 'O':

@@ -203,7 +203,8 @@ def check_real(array: _AnyArrayT, /, *, name: str = 'Array') -> _AnyArrayT:
 
     Notes
     -----
-    -   Boolean and text data types are not considered real and will raise an error.
+    -   Boolean, text, ``datetime64`` and ``timedelta64`` data types are not considered
+        real and will raise an error.
     -   Arrays with ``infinity`` or ``NaN`` values are considered real and
         will not raise an error. Use :func:`check_finite` to check for
         finite values.
@@ -245,14 +246,10 @@ def check_real(array: _AnyArrayT, /, *, name: str = 'Array') -> _AnyArrayT:
 
     """
     array_ = array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
-    if array_.dtype.type in (np.int32, np.int64, np.longlong, np.float32, np.float64):
+    if array_.dtype.kind in 'iuf':
         return array
-    try:
-        check_subdtype(array_, (np.floating, np.integer), name=name)
-    except TypeError as e:
-        msg = f'{name} must have real numbers.'
-        raise TypeError(msg) from e
-    return array
+    msg = f'{name} must have real numbers.'
+    raise TypeError(msg) from _subdtype_error(array_.dtype, (np.floating, np.integer), name)
 
 
 def check_sorted(
@@ -513,7 +510,8 @@ def check_integer(
     """
     array_ = array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
     if strict:
-        check_subdtype(array_, np.integer, name=name)
+        if array_.dtype.kind not in 'iu':
+            raise _subdtype_error(array_.dtype, [np.integer], name)
     elif not np.array_equal(array_, np.floor(array_)):
         msg = f'{name} must have integer-like values.'
         raise ValueError(msg)

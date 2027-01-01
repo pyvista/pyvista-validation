@@ -904,6 +904,35 @@ def test_integer_dtype_out_agrees(dtype_out, output, must_be_integer, pure):
         )  # fmt: skip
 
 
+TIME_INPUTS = [
+    np.timedelta64(5, 's'),
+    np.array([1, 2], dtype='timedelta64[s]'),
+    np.datetime64('2020-01-01'),
+    np.array(['2020-01-01'], dtype='datetime64[D]'),
+    True,
+    np.array([1 + 0j]),
+    np.array([1.0], dtype=np.float16),
+    np.array([1], dtype='>i4'),
+]
+
+
+@pytest.mark.parametrize('value', TIME_INPUTS, ids=repr)
+def test_real_checks_agree_on_times(value, pure):
+    assert_same(pyvista_validation.check_real, pure.check_real, value)
+    assert_same(pyvista_validation.check_integer, pure.check_integer, value, strict=True)
+    for name in (
+        'validate_array',
+        'validate_number',
+        'validate_arrayN',
+        'validate_arrayN_unsigned',
+    ):
+        assert_same(getattr(pyvista_validation, name), getattr(pure, name), value)
+    assert_same(
+        pyvista_validation.validate_arrayN_unsigned, pure.validate_arrayN_unsigned, value,
+        dtype_out=np.uint8,
+    )  # fmt: skip
+
+
 class _ArrayProtocol:
     """An object NumPy reads through ``__array__``, which returns the array it holds."""
 

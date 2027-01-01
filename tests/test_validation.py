@@ -3002,6 +3002,43 @@ def test_nan_without_the_finite_check_is_reported_by_the_failing_check():
         validate_number(np.nan, must_be_nonnegative=True, must_be_finite=False, name='x')
 
 
+TIME_VALUES = [
+    np.timedelta64(5, 's'),
+    np.array([1, 2], dtype='timedelta64[s]'),
+    np.datetime64('2020-01-01'),
+    np.array(['2020-01-01'], dtype='datetime64[D]'),
+]
+
+
+@pytest.mark.parametrize('value', TIME_VALUES, ids=repr)
+def test_times_are_not_real_numbers(value):
+    with pytest.raises(TypeError, match=r'Array must have real numbers.'):
+        check_real(value)
+    with pytest.raises(TypeError, match=r'Array must have real numbers.'):
+        validate_array(value)
+    with pytest.raises(TypeError, match=r'must have real numbers.'):
+        _cast_to_numpy(value, must_be_real=True)
+    match = (
+        "Array has incorrect dtype of '.*'. The dtype must be a subtype of <class 'numpy.integer'>"
+    )
+    with pytest.raises(TypeError, match=match):
+        check_integer(value, strict=True)
+    assert validate_array(value, must_be_real=False) is not None
+
+
+def test_validate_number_rejects_a_timedelta():
+    with pytest.raises(TypeError, match=r'Number must have real numbers.'):
+        validate_number(np.timedelta64(5, 's'))
+
+
+def test_check_real_keeps_rejecting_booleans_and_accepting_every_real_dtype():
+    with pytest.raises(TypeError, match='must have real numbers'):
+        check_real(True)
+    for dtype in ('i1', 'u8', '>i4', 'f2', 'f4', '>f8', np.longdouble):
+        check_real(np.ones(2, dtype=dtype))
+        check_integer(np.ones(2, dtype=dtype), strict=np.dtype(dtype).kind in 'iu')
+
+
 class _ArrayProtocol:
     """An object NumPy reads through ``__array__``, which returns the array it holds."""
 
