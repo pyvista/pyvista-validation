@@ -413,6 +413,10 @@ static int subdtype_ok(PyArray_Descr *descr, PyObject *base)
     }
     for (Py_ssize_t i = 0; i < n; i++) {
         PyObject *item = PySequence_GetItem(base, i);
+        if (item == NULL) {
+            PyErr_Clear();
+            return -1;
+        }
         int match = subdtype(descr, item);
         Py_DECREF(item);
         if (match != 0) {
@@ -424,19 +428,55 @@ static int subdtype_ok(PyArray_Descr *descr, PyObject *base)
 
 /* ---- Output ------------------------------------------------------------------------------ */
 
-/* ndarray.astype(dtype, copy=False), or the fallback for a dtype NumPy does not read. */
-static PyObject *cast_to(PyArrayObject *array, PyObject *dtype)
+/* dtype_out as NumPy reads it. */
+typedef struct {
+    int typenum;
+    int bits;
+    int native;           /* whether its byte order is the machine's */
+    PyArray_Descr *descr; /* a new reference, or NULL when there is none */
+} out_dtype;
+
+/* The dtype the builtin `int` names, set once at import. */
+static PyArray_Descr *int_descr;
+
+/* Ask NumPy which dtype the builtin `int` names. */
+static int find_int_descr(void)
 {
-    if (dtype == (PyObject *)&PyFloat_Type && PyArray_TYPE(array) == NPY_DOUBLE &&
+    return PyArray_DescrConverter((PyObject *)&PyLong_Type, &int_descr) ? 0 : -1;
+}
+
+/* Read dtype_out. 0 when NumPy does not read it, with the error cleared. */
+static int read_out(PyObject *dtype, out_dtype *out)
+{
+    if (dtype == (PyObject *)&PyLong_Type) {
+        out->descr = int_descr;
+        Py_INCREF((PyObject *)int_descr);
+    }
+    else if (dtype == (PyObject *)&PyFloat_Type) {
+        out->descr = PyArray_DescrFromType(NPY_DOUBLE);
+    }
+    else if (!PyArray_DescrConverter(dtype, &out->descr)) {
+        PyErr_Clear();
+        out->descr = NULL;
+        return 0;
+    }
+    out->typenum = out->descr->type_num;
+    out->bits = 8 * (int)PyDataType_ELSIZE(out->descr);
+    out->native = PyArray_ISNBO(out->descr->byteorder);
+    return 1;
+}
+
+/* ndarray.astype(dtype, copy=False): a new reference, or FALLBACK. */
+static PyObject *cast_to(PyArrayObject *array, const out_dtype *dtype)
+{
+    int from = PyArray_TYPE(array);
+    /* A number type the array has, both in the machine's byte order, leaves the array as it is */
+    if (from == dtype->typenum && PyTypeNum_ISNUMBER(from) && dtype->native &&
         PyArray_ISNOTSWAPPED(array)) {
         return Py_NewRef((PyObject *)array);
     }
-    PyArray_Descr *descr = NULL;
-    if (!PyArray_DescrConverter(dtype, &descr)) {
-        PyErr_Clear();
-        RETURN_FALLBACK;
-    }
-    PyObject *out = PyArray_FromArray(array, descr, NPY_ARRAY_FORCECAST);
+    Py_INCREF((PyObject *)dtype->descr);
+    PyObject *out = PyArray_FromArray(array, dtype->descr, NPY_ARRAY_FORCECAST);
     if (out == NULL) {
         PyErr_Clear();
         RETURN_FALLBACK;
