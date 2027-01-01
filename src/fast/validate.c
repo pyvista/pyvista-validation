@@ -1084,7 +1084,7 @@ static double dot3(const double *a, const double *b)
 }
 
 /* Scale a finite 3-vector by a power of two so its largest magnitude is in [0.5, 1). 0 for a
- * zero vector, or when an element would leave the normal range, where the scaling is inexact. */
+ * zero vector, or when a nonzero element would become subnormal, where the scaling is inexact. */
 static int scale3(const double *in, double *out)
 {
     double largest = fmax(fabs(in[0]), fmax(fabs(in[1]), fabs(in[2])));

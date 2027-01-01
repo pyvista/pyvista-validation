@@ -1974,7 +1974,6 @@ def test_validate_axes_rejects_parallel_vectors_in_any_position(axes):
 
 ROTATED_AXES = np.array([[0.6, 0.8, 0.0], [-0.8, 0.6, 0.0], [0.0, 0.0, 1.0]])
 SKEWED_AXES = np.array([[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
-LEFT_HANDED_AXES = np.diag([1.0, 1.0, -1.0])
 PARALLEL_AXES = np.array([[1.0, 2.0, 3.0], [2.0, 4.0, 6.0], [0.0, 0.0, 1.0]])
 AXES_SCALES = [5e-324, 1e-300, 1e-200, 1e-155, 1e-100, 1e-8, 1e-4, 1e100, 1e155, 1e200, 1e300]
 
