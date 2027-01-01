@@ -14,18 +14,18 @@ coverage:
     project:
       tests:
         flags: [tests]
-        target: 99%
+        target: 100%
         if_not_found: failure
         if_no_uploads: error
       c:
         flags: [c]
-        target: 99%
+        target: 100%
         if_not_found: failure
         if_no_uploads: error
       # Lines where NumPy's stubs return Any stay imprecise.
       typing:
         flags: [typing]
-        target: 97.4%
+        target: 100%
         if_not_found: failure
         if_no_uploads: error
     patch:
