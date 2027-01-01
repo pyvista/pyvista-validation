@@ -1063,6 +1063,31 @@ def test_integer_dtype_out_agrees(dtype_out, output, must_be_integer, pure):
         )  # fmt: skip
 
 
+ROUNDED_INTEGERS = [2**53 + 1, -(2**53) - 1, 2**53, 2**63 - 1, 2**63, 2**64 - 1, -(2**63), 2**64]
+ROUNDED_FLOATS = [1.0, 1.5, -3.0, 2.0**63, np.nan, np.inf, np.float32(2.0)]
+
+
+@pytest.mark.parametrize('integer', [*ROUNDED_INTEGERS, np.uint64(2**53 + 1), True])
+@pytest.mark.parametrize('dtype_out', [None, np.int32, np.int64, np.uint64, int, '>i8', 'u8'])
+def test_dtype_out_agrees_on_integers_float64_rounds(integer, dtype_out, pure):
+    fast, slow = pyvista_validation.validate_array, pure.validate_array
+    for number in ROUNDED_FLOATS:
+        sequences = [
+            [integer, number], [number, integer], (integer, number, 7), [[integer], [number]],
+            [[number, integer], [integer, 3]], [integer, -1, number],
+        ]  # fmt: skip
+        for values in sequences:
+            for output in ({}, {'to_list': True}, {'to_tuple': True}):
+                for extra in ({}, {'must_be_integer': True}, {'reshape_to': -1}):
+                    kwargs = {'dtype_out': dtype_out, **output, **extra}
+                    assert_same(fast, slow, values, must_be_finite=False, **kwargs)
+            if dtype_out is not None:
+                assert_same(
+                    pyvista_validation.validate_arrayN_unsigned, pure.validate_arrayN_unsigned,
+                    values, dtype_out=dtype_out,
+                )  # fmt: skip
+
+
 def test_dtype_out_that_equals_another_object_agrees(pure):
     fast, slow = pyvista_validation.validate_array, pure.validate_array
     for dtype_out in (True, 1, 1.0, np.int8(1), np.uint8(1), np.float16(1), np.float32(1)):
