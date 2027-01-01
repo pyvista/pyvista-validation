@@ -608,7 +608,7 @@ def _compare_exactly(
     dtype = array.dtype
     if dtype.kind in 'iu':
         # The outermost integer allowed, moved into the dtype's own range
-        info = np.iinfo(cast('np.dtype[np.integer]', dtype))
+        info = np.iinfo(cast('np.dtype[np.int64]', dtype))
         if upper:
             limit = math.ceil(bound) - 1 if strict else math.floor(bound)
             if limit < info.min:
