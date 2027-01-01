@@ -593,7 +593,7 @@ static int bind_family(PyObject *const *args, Py_ssize_t nargs, PyObject *kwname
     return 0;
 }
 
-static const int SHAPE_AND_RESHAPE[] = {A_SHAPE, A_RESHAPE};
+static const int NEW_SHAPES[] = {A_SHAPE, A_RESHAPE, A_BROADCAST};
 
 /* validate_number and validate_dimensionality reshape a single element to a scalar. */
 static int scalar_shape(PyObject **a)
@@ -613,7 +613,7 @@ static int scalar_shape(PyObject **a)
 static PyObject *fast_validate_number(PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
 {
     PyObject *a[F_COUNT];
-    if (bind_family(args, nargs, kwnames, a, 1, 0, SHAPE_AND_RESHAPE, 2) < 0 || scalar_shape(a) < 0) {
+    if (bind_family(args, nargs, kwnames, a, 1, 0, NEW_SHAPES, 3) < 0 || scalar_shape(a) < 0) {
         RETURN_FALLBACK;
     }
     if (a[A_TO_LIST] == NULL) {
@@ -625,13 +625,13 @@ static PyObject *fast_validate_number(PyObject *const *args, Py_ssize_t nargs, P
     return array_core(a);
 }
 
-static const int SHAPE_AND_SORTED[] = {A_SHAPE, A_SORTED};
+static const int DATA_RANGE_FIXED[] = {A_SHAPE, A_RESHAPE, A_BROADCAST, A_SORTED};
 
 static PyObject *fast_validate_data_range(PyObject *const *args, Py_ssize_t nargs,
                                           PyObject *kwnames)
 {
     PyObject *a[F_COUNT];
-    if (bind_family(args, nargs, kwnames, a, 0, 0, SHAPE_AND_SORTED, 2) < 0) {
+    if (bind_family(args, nargs, kwnames, a, 0, 0, DATA_RANGE_FIXED, 4) < 0) {
         RETURN_FALLBACK;
     }
     a[A_SHAPE] = spec.two;
@@ -650,7 +650,7 @@ static PyObject *fast_validate_data_range(PyObject *const *args, Py_ssize_t narg
 static PyObject *fast_validate_arrayNx3(PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
 {
     PyObject *a[F_COUNT];
-    if (bind_family(args, nargs, kwnames, a, 1, 0, SHAPE_AND_RESHAPE, 2) < 0) {
+    if (bind_family(args, nargs, kwnames, a, 1, 0, NEW_SHAPES, 3) < 0) {
         RETURN_FALLBACK;
     }
     int reshape = truth(a[F_RESHAPE], 1);
@@ -683,7 +683,7 @@ static int flat_shape(PyObject **a)
 static PyObject *fast_validate_arrayN(PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
 {
     PyObject *a[F_COUNT];
-    if (bind_family(args, nargs, kwnames, a, 1, 0, SHAPE_AND_RESHAPE, 2) < 0 || flat_shape(a) < 0) {
+    if (bind_family(args, nargs, kwnames, a, 1, 0, NEW_SHAPES, 3) < 0 || flat_shape(a) < 0) {
         RETURN_FALLBACK;
     }
     return array_core(a);
@@ -734,8 +734,8 @@ static PyObject *fast_validate_array3(PyObject *const *args, Py_ssize_t nargs, P
         PyErr_Clear();
         RETURN_FALLBACK;
     }
-    /* The keys the flags set: Python decides when the caller passes them too */
-    if (a[A_SHAPE] != NULL || (reshape && a[A_RESHAPE] != NULL) || (broadcast && a[A_BROADCAST] != NULL)) {
+    /* The keys the flags decide: Python accepts the value they set or raises */
+    if (a[A_SHAPE] != NULL || a[A_RESHAPE] != NULL || a[A_BROADCAST] != NULL) {
         RETURN_FALLBACK;
     }
     a[A_SHAPE] = spec.three_shapes[reshape + 2 * broadcast];
@@ -748,7 +748,7 @@ static PyObject *fast_validate_array3(PyObject *const *args, Py_ssize_t nargs, P
     return array_core(a);
 }
 
-static const int DIMENSIONALITY_FIXED[] = {A_SHAPE, A_RESHAPE, A_INTEGER};
+static const int DIMENSIONALITY_FIXED[] = {A_SHAPE, A_RESHAPE, A_BROADCAST, A_INTEGER};
 
 /* The number of the alias '0D', '1D', '2D' or '3D'; NULL for anything else. */
 static PyObject *dimensionality_alias(PyObject *text)
@@ -767,7 +767,7 @@ static PyObject *fast_validate_dimensionality(PyObject *const *args, Py_ssize_t 
                                               PyObject *kwnames)
 {
     PyObject *a[F_COUNT];
-    if (bind_family(args, nargs, kwnames, a, 1, 0, DIMENSIONALITY_FIXED, 3) < 0 || scalar_shape(a) < 0) {
+    if (bind_family(args, nargs, kwnames, a, 1, 0, DIMENSIONALITY_FIXED, 4) < 0 || scalar_shape(a) < 0) {
         RETURN_FALLBACK;
     }
     PyObject *number = NULL;

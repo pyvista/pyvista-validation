@@ -14,7 +14,6 @@ A ``validate`` function typically:
 from __future__ import annotations
 
 from collections.abc import Mapping
-import inspect
 import itertools
 import math
 import reprlib
@@ -282,24 +281,6 @@ class _BroadcastKwargs(TypedDict, total=False):
     broadcast_to: int | tuple[int, ...] | None
 
 
-class _Broadcast1DKwargs(TypedDict, total=False):
-    """The ``broadcast_to`` option, limited to one-dimensional shapes."""
-
-    broadcast_to: int | tuple[int] | None
-
-
-class _Broadcast2DKwargs(TypedDict, total=False):
-    """The ``broadcast_to`` option, limited to two-dimensional shapes."""
-
-    broadcast_to: tuple[int, int] | None
-
-
-class _Reshape1DKwargs(TypedDict, total=False):
-    """The ``reshape_to`` option, limited to one-dimensional shapes."""
-
-    reshape_to: int | tuple[int] | None
-
-
 class _OutputKwargs(TypedDict, total=False):
     """The options that select the output type."""
 
@@ -362,7 +343,6 @@ class _NumberKwargs(
     _IntegerKwargs,
     _SortedCheckKwargs,
     _NdimKwargs,
-    _BroadcastKwargs,
     total=False,
 ):
     """Keyword arguments ``validate_number`` forwards."""
@@ -373,8 +353,6 @@ class _DataRangeKwargs(
     _NonnegativeKwargs,
     _IntegerKwargs,
     _NdimKwargs,
-    _Reshape1DKwargs,
-    _Broadcast1DKwargs,
     total=False,
 ):
     """Keyword arguments ``validate_data_range`` forwards."""
@@ -386,7 +364,6 @@ class _ArrayNKwargs(
     _IntegerKwargs,
     _SortedCheckKwargs,
     _NdimKwargs,
-    _Broadcast1DKwargs,
     total=False,
 ):
     """Keyword arguments ``validate_arrayN`` forwards."""
@@ -398,7 +375,6 @@ class _ArrayNx3Kwargs(
     _IntegerKwargs,
     _SortedCheckKwargs,
     _NdimKwargs,
-    _Broadcast2DKwargs,
     total=False,
 ):
     """Keyword arguments ``validate_arrayNx3`` forwards."""
@@ -412,7 +388,6 @@ class _ArrayNUnsignedKwargs(
     _CheckKwargs,
     _SortedCheckKwargs,
     _NdimKwargs,
-    _Broadcast1DKwargs,
     total=False,
 ):
     """Keyword arguments ``validate_arrayN_unsigned`` forwards."""
@@ -435,7 +410,6 @@ class _DimensionalityKwargs(
     _IntegerKwargs,
     _SortedCheckKwargs,
     _NdimKwargs,
-    _BroadcastKwargs,
     total=False,
 ):
     """Keyword arguments ``validate_dimensionality`` forwards."""
@@ -1496,6 +1470,8 @@ def validate_number(
 
     **kwargs : dict, optional
         Additional keyword arguments passed to :func:`~validate_array`.
+        ``reshape_to`` and ``broadcast_to`` cannot be set, since this function
+        fixes the shape of its result.
 
     Returns
     -------
@@ -1529,15 +1505,18 @@ def validate_number(
     kwargs.setdefault('name', 'Number')
     kwargs.setdefault('to_list', True)
     kwargs.setdefault('must_be_finite', True)
-
     shape: _ShapeLike | list[_ShapeLike]
+    fixed = cast('dict[str, object]', kwargs)
     if reshape:
         shape = [(), (1,)]
-        _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'reshape_to', ())
+        _set_default_kwarg_mandatory(fixed, 'reshape_to', ())
     else:
         shape = ()
-    _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_have_shape', shape)
-
+        if 'reshape_to' in kwargs:
+            _set_default_kwarg_mandatory(fixed, 'reshape_to', None)
+    if 'broadcast_to' in kwargs:
+        _set_default_kwarg_mandatory(fixed, 'broadcast_to', None)
+    _set_default_kwarg_mandatory(fixed, 'must_have_shape', shape)
     return cast('_NumberOut', validate_array(num, **kwargs))
 
 
@@ -1625,6 +1604,8 @@ def validate_data_range(
 
     **kwargs : dict, optional
         Additional keyword arguments passed to :func:`~validate_array`.
+        ``reshape_to`` and ``broadcast_to`` cannot be set, since this function
+        fixes the shape of its result.
 
     Returns
     -------
@@ -1651,8 +1632,13 @@ def validate_data_range(
 
     """
     kwargs.setdefault('name', 'Data Range')
-    _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_have_shape', 2)
-    _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_be_sorted', True)
+    fixed = cast('dict[str, object]', kwargs)
+    _set_default_kwarg_mandatory(fixed, 'must_have_shape', 2)
+    if 'reshape_to' in kwargs:
+        _set_default_kwarg_mandatory(fixed, 'reshape_to', None)
+    if 'broadcast_to' in kwargs:
+        _set_default_kwarg_mandatory(fixed, 'broadcast_to', None)
+    _set_default_kwarg_mandatory(fixed, 'must_be_sorted', True)
     if not kwargs.get('to_list'):
         kwargs.setdefault('to_tuple', True)
     return cast('_DataRangeAnyOut', _validate_any(rng, **kwargs))
@@ -1750,6 +1736,8 @@ def validate_arrayNx3(  # noqa: N802
 
     **kwargs : dict, optional
         Additional keyword arguments passed to :func:`~validate_array`.
+        ``reshape_to`` and ``broadcast_to`` cannot be set, since this function
+        fixes the shape of its result.
 
     Returns
     -------
@@ -1786,12 +1774,17 @@ def validate_arrayNx3(  # noqa: N802
 
     """
     shape: _ShapeLike | list[_ShapeLike]
+    fixed = cast('dict[str, object]', kwargs)
     if reshape:
         shape = [3, (-1, 3)]
-        _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'reshape_to', (-1, 3))
+        _set_default_kwarg_mandatory(fixed, 'reshape_to', (-1, 3))
     else:
         shape = (-1, 3)
-    _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_have_shape', shape)
+        if 'reshape_to' in kwargs:
+            _set_default_kwarg_mandatory(fixed, 'reshape_to', None)
+    if 'broadcast_to' in kwargs:
+        _set_default_kwarg_mandatory(fixed, 'broadcast_to', None)
+    _set_default_kwarg_mandatory(fixed, 'must_have_shape', shape)
 
     return cast('_ArrayNx3AnyOut', _validate_any(arr, **kwargs))
 
@@ -1895,6 +1888,8 @@ def validate_arrayN(  # noqa: N802
 
     **kwargs : dict, optional
         Additional keyword arguments passed to :func:`~validate_array`.
+        ``reshape_to`` and ``broadcast_to`` cannot be set, since this function
+        fixes the shape of its result.
 
     Returns
     -------
@@ -1935,12 +1930,17 @@ def validate_arrayN(  # noqa: N802
 
     """
     shape: _ShapeLike | list[_ShapeLike]
+    fixed = cast('dict[str, object]', kwargs)
     if reshape:
         shape = [(), (-1), (1, -1)]
-        _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'reshape_to', (-1))
+        _set_default_kwarg_mandatory(fixed, 'reshape_to', (-1))
     else:
         shape = -1
-    _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_have_shape', shape)
+        if 'reshape_to' in kwargs:
+            _set_default_kwarg_mandatory(fixed, 'reshape_to', None)
+    if 'broadcast_to' in kwargs:
+        _set_default_kwarg_mandatory(fixed, 'broadcast_to', None)
+    _set_default_kwarg_mandatory(fixed, 'must_have_shape', shape)
     return cast('_ArrayNAnyOut', _validate_any(arr, **kwargs))
 
 
@@ -1988,6 +1988,8 @@ def validate_arrayN_unsigned(  # noqa: N802
 
     **kwargs : dict, optional
         Additional keyword arguments passed to :func:`~validate_array`.
+        ``reshape_to`` and ``broadcast_to`` cannot be set, since this function
+        fixes the shape of its result.
 
     Returns
     -------
@@ -2153,6 +2155,8 @@ def validate_array3(
 
     **kwargs : dict, optional
         Additional keyword arguments passed to :func:`~validate_array`.
+        ``reshape_to`` and ``broadcast_to`` cannot be set, since this function
+        fixes the shape of its result.
 
     Returns
     -------
@@ -2196,15 +2200,20 @@ def validate_array3(
 
     """
     shape: list[_ShapeLike] = [(3,)]
+    fixed = cast('dict[str, object]', kwargs)
     if reshape:
         shape.append((1, 3))
         shape.append((3, 1))
-        _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'reshape_to', (-1))
+        _set_default_kwarg_mandatory(fixed, 'reshape_to', (-1))
+    elif 'reshape_to' in kwargs:
+        _set_default_kwarg_mandatory(fixed, 'reshape_to', None)
     if broadcast:
         shape.append(())  # allow 0D scalars
         shape.append((1,))  # 1D 1-element vectors
-        _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'broadcast_to', (3,))
-    _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_have_shape', shape)
+        _set_default_kwarg_mandatory(fixed, 'broadcast_to', (3,))
+    elif 'broadcast_to' in kwargs:
+        _set_default_kwarg_mandatory(fixed, 'broadcast_to', None)
+    _set_default_kwarg_mandatory(fixed, 'must_have_shape', shape)
 
     return cast('_Array3AnyOut', _validate_any(arr, **kwargs))
 
@@ -2212,8 +2221,8 @@ def validate_array3(
 def _set_default_kwarg_mandatory(kwargs: dict[str, object], key: str, default: object) -> None:
     """Set a kwarg and raise ValueError if not set to its default value."""
     val = kwargs.pop(key, default)
-    if val != default:
-        calling_fname = inspect.stack()[1].function
+    if val is not default and (default is None or val != default):
+        calling_fname = sys._getframe(1).f_code.co_name
         msg = (
             f"Parameter '{key}' cannot be set for function `{calling_fname}`.\n"
             f'Its value is automatically set to `{default}`.'
@@ -2272,6 +2281,8 @@ def validate_dimensionality(
 
     **kwargs : dict, optional
         Additional keyword arguments passed to :func:`~validate_array`.
+        ``reshape_to`` and ``broadcast_to`` cannot be set, since this function
+        fixes the shape of its result.
 
     Returns
     -------
@@ -2313,12 +2324,17 @@ def validate_dimensionality(
         as_array = np.empty(as_array.shape, np.int64)
         as_array.flat = numbers
     shape: _ShapeLike | list[_ShapeLike]
+    fixed = cast('dict[str, object]', kwargs)
     if reshape:
         shape = [(), (1,)]
-        _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'reshape_to', ())
+        _set_default_kwarg_mandatory(fixed, 'reshape_to', ())
     else:
         shape = ()
-    _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_have_shape', shape)
+        if 'reshape_to' in kwargs:
+            _set_default_kwarg_mandatory(fixed, 'reshape_to', None)
+    if 'broadcast_to' in kwargs:
+        _set_default_kwarg_mandatory(fixed, 'broadcast_to', None)
+    _set_default_kwarg_mandatory(fixed, 'must_have_shape', shape)
 
     # A huge integer is validated as the number it is, not as the object array it becomes
     value = dimensionality if _is_huge_int(dimensionality) else as_array

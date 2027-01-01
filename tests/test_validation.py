@@ -3009,6 +3009,62 @@ def test_nan_without_the_finite_check_is_reported_by_the_failing_check():
         validate_number(np.nan, must_be_nonnegative=True, must_be_finite=False, name='x')
 
 
+# Options are performed as given, or rejected with an error that names them.
+
+FIXED_SHAPE_CALLS = {
+    'number': (validate_number, 1, {}),
+    'number no reshape': (validate_number, 1, {'reshape': False}),
+    'data_range': (validate_data_range, [0, 1], {}),
+    'arrayNx3': (validate_arrayNx3, [1, 2, 3], {}),
+    'arrayNx3 no reshape': (validate_arrayNx3, [[1, 2, 3]], {'reshape': False}),
+    'arrayN': (validate_arrayN, [1, 2, 3], {}),
+    'arrayN no reshape': (validate_arrayN, [1, 2, 3], {'reshape': False}),
+    'arrayN_unsigned': (validate_arrayN_unsigned, [1, 2, 3], {}),
+    'array3': (validate_array3, [1, 2, 3], {}),
+    'array3 no reshape': (validate_array3, [1, 2, 3], {'reshape': False}),
+    'array3 broadcast': (validate_array3, [1, 2, 3], {'broadcast': True}),
+    'dimensionality': (validate_dimensionality, 2, {}),
+    'dimensionality no reshape': (validate_dimensionality, 2, {'reshape': False}),
+}
+
+
+@pytest.mark.parametrize('case', FIXED_SHAPE_CALLS)
+@pytest.mark.parametrize(
+    'option',
+    [{'reshape_to': (3, 1)}, {'broadcast_to': (2, 3)}, {'broadcast_to': 6}, {'reshape_to': 1}],
+    ids=repr,
+)
+def test_fixed_shape_functions_reject_another_new_shape(case, option):
+    function, value, kwargs = FIXED_SHAPE_CALLS[case]
+    (key,) = option
+    with pytest.raises(ValueError, match=f"Parameter '{key}' cannot be set for function"):
+        function(value, **kwargs, **option)
+
+
+@pytest.mark.parametrize('case', FIXED_SHAPE_CALLS)
+def test_fixed_shape_functions_accept_the_shape_options_they_set(case):
+    function, value, kwargs = FIXED_SHAPE_CALLS[case]
+    expected = function(value, **kwargs)
+    given = {'broadcast_to': (3,) if kwargs.get('broadcast') else None}
+    if not kwargs.get('reshape', function is not validate_data_range):
+        given['reshape_to'] = None
+    actual = function(value, **kwargs, **given)
+    assert np.array_equal(actual, expected)
+    assert type(actual) is type(expected)
+
+
+def test_fixed_shape_functions_reject_an_array_for_a_shape_they_set():
+    with pytest.raises(ValueError, match="Parameter 'broadcast_to' cannot be set"):
+        validate_number(1, broadcast_to=np.array([2, 2]))
+
+
+def test_validate_array3_flags_still_reshape_and_broadcast():
+    assert validate_array3([[1], [2], [3]]).shape == (3,)
+    assert validate_array3(1, broadcast=True).tolist() == [1, 1, 1]
+    assert validate_array3([1], broadcast=True, broadcast_to=(3,)).tolist() == [1, 1, 1]
+    assert validate_arrayN([[1, 2]], reshape_to=-1).shape == (2,)
+
+
 def test_must_be_sorted_empty_dict_runs_the_check():
     assert validate_array([1, 3], must_be_sorted={}).tolist() == [1, 3]
     with pytest.raises(ValueError, match='must be sorted in ascending order'):
