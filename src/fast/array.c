@@ -360,6 +360,10 @@ static int subdtype_ok(PyArray_Descr *descr, PyObject *base)
     Py_ssize_t n = PySequence_Size(base);
     for (Py_ssize_t i = 0; i < n; i++) {
         PyObject *item = PySequence_GetItem(base, i);
+        if (item == NULL) {
+            PyErr_Clear();
+            return -1;
+        }
         int match = subdtype(descr, item);
         Py_DECREF(item);
         if (match != 0) {

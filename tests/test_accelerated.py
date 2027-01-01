@@ -760,6 +760,42 @@ def test_unique_whole_int8_range():
         pyvista_validation.check_unique(np.append(every, np.uint8(7)))
 
 
+@pytest.mark.parametrize('bad', [(0, 0, 0), (17, 19, 2), (39, 39, 3), (20, 0, 1)])
+def test_finite_check_reads_every_element_of_a_cropped_array(bad, pure):
+    for order in ('C', 'F'):
+        whole = np.full((42, 42, 5), np.nan, order=order)
+        for view in (
+            whole[1:-1, 1:-1, :4],
+            whole[1:-1, 1:-1, :4].transpose(2, 0, 1),
+            whole[1:-1, 1:-1, :4][::-1, :, ::-1],
+        ):
+            view[...] = 1.0
+            assert pyvista_validation.check_finite(view) is view
+            view[tuple(np.minimum(bad, np.array(view.shape) - 1))] = np.nan
+            assert_same(pyvista_validation.check_finite, pure.check_finite, view)
+
+
+class ShrinksWhenRead:
+    """Minimal object whose dtype attribute empties the list that holds it."""
+
+    def __init__(self, items):
+        """Hold the list to empty."""
+        self.items = items
+
+    @property
+    def dtype(self):
+        """Empty the list and name a dtype that does not match."""
+        self.items.clear()
+        return np.dtype(int)
+
+
+def test_dtype_list_emptied_while_it_is_read():
+    dtypes = []
+    dtypes += [ShrinksWhenRead(dtypes), float]
+    with pytest.raises((TypeError, IndexError)):
+        pyvista_validation.validate_array([1.5], must_have_dtype=dtypes)
+
+
 @pytest.mark.parametrize('dtype', [np.float64, np.float32, np.float16, np.int64, np.longdouble])
 @pytest.mark.parametrize('order', ['C', 'F', 'transposed', 'strided', 'read-only'])
 def test_3x3_padded_to_4x4_agrees(dtype, order, pure):

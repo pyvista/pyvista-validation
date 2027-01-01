@@ -438,28 +438,62 @@ static int values_supported(int typenum)
 
 #define RELEASE_GIL_FROM 65536
 
+static npy_intp abs_stride(npy_intp stride)
+{
+    return stride < 0 ? -stride : stride;
+}
+
+/* The length from which the axis of the smallest stride makes a good inner loop. */
+#define LONG_RUN 16
+
+/* Put the axes of an array in order of stride, joining those that continue one another, with
+ * the one to loop over innermost first. The number of axes left, at least one. */
+static int memory_order(PyArrayObject *array, npy_intp *dims, npy_intp *strides)
+{
+    int n = 0;
+    for (int i = PyArray_NDIM(array) - 1; i >= 0; i--) {
+        npy_intp dim = PyArray_DIM(array, i), stride = PyArray_STRIDE(array, i);
+        int k = n++;
+        for (; k > 0 && abs_stride(strides[k - 1]) > abs_stride(stride); k--) {
+            dims[k] = dims[k - 1];
+            strides[k] = strides[k - 1];
+        }
+        dims[k] = dim;
+        strides[k] = stride;
+    }
+    int last = 0;
+    for (int i = 1; i < n; i++) {
+        if (strides[i] == strides[last] * dims[last]) {
+            dims[last] *= dims[i];
+        }
+        else {
+            last++;
+            dims[last] = dims[i];
+            strides[last] = strides[i];
+        }
+    }
+    int inner = 0;
+    for (int i = 1; i <= last && dims[inner] < LONG_RUN; i++) {
+        if (dims[i] > dims[inner]) {
+            inner = i;
+        }
+    }
+    npy_intp dim = dims[inner], stride = strides[inner];
+    dims[inner] = dims[0];
+    strides[inner] = strides[0];
+    dims[0] = dim;
+    strides[0] = stride;
+    return last + 1;
+}
+
 /* Whether every element of an array of any strides passes, each block of elements gathered
  * into a buffer instead of the array copied whole. The items are 1, 2, 4 or 8 bytes wide. */
 NPY_NOINLINE int values_gathered(PyArrayObject *array, int typenum, const values_spec *s)
 {
-    int ndim = PyArray_NDIM(array), longest = 0, outer = 0;
+    npy_intp dims[MAXDIMS], strides[MAXDIMS], index[MAXDIMS] = {0};
+    int ndim = memory_order(array, dims, strides);
     size_t size = (size_t)PyArray_ITEMSIZE(array);
-    /* The longest axis is the inner loop: the order of the elements does not matter */
-    for (int i = 1; i < ndim; i++) {
-        if (PyArray_DIM(array, i) > PyArray_DIM(array, longest)) {
-            longest = i;
-        }
-    }
-    npy_intp inner = PyArray_DIM(array, longest), step = PyArray_STRIDE(array, longest);
-    npy_intp dims[MAXDIMS], strides[MAXDIMS], index[MAXDIMS];
-    for (int i = 0; i < ndim; i++) {
-        if (i != longest) {
-            dims[outer] = PyArray_DIM(array, i);
-            strides[outer] = PyArray_STRIDE(array, i);
-            index[outer] = 0;
-            outer++;
-        }
-    }
+    npy_intp inner = dims[0], step = strides[0];
     npy_uint64 block[BLOCK];
     char *buffer = (char *)block;
     npy_intp filled = 0;
@@ -473,7 +507,11 @@ NPY_NOINLINE int values_gathered(PyArrayObject *array, int typenum, const values
         npy_intp left = inner;
         while (left > 0) {
             npy_intp take = left < BLOCK - filled ? left : BLOCK - filled;
-            switch (size) {
+            if (step == (npy_intp)size) {
+                memcpy(buffer + (size_t)filled * size, p, (size_t)take * size);
+                p += take * step;
+            }
+            else switch (size) {
                 case 1: GATHER(npy_uint8) break;
                 case 2: GATHER(npy_uint16) break;
                 case 4: GATHER(npy_uint32) break;
@@ -489,8 +527,8 @@ NPY_NOINLINE int values_gathered(PyArrayObject *array, int typenum, const values
             }
         }
         /* The next run, stepping through the other dimensions */
-        int j = outer - 1;
-        for (; j >= 0; j--) {
+        int j = 1;
+        for (; j < ndim; j++) {
             run += strides[j];
             if (++index[j] < dims[j]) {
                 break;
@@ -498,7 +536,7 @@ NPY_NOINLINE int values_gathered(PyArrayObject *array, int typenum, const values
             run -= strides[j] * dims[j];
             index[j] = 0;
         }
-        if (j < 0) {
+        if (j >= ndim) {
             break;
         }
     }

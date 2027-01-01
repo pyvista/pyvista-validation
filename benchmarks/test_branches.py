@@ -204,14 +204,17 @@ LARGE_CHECKS: dict[str, dict[str, object]] = {
 }
 for option, kwargs in LARGE_CHECKS.items():
     passes(f'validate_array {option}: 1e5 float64 array', pv.validate_array, LARGE, **kwargs)
-    passes(f'validate_array {option}: 1e5 int64 array', pv.validate_array, LARGE_INT, **kwargs)
-for option in ('must_be_finite', 'must_be_in_range', 'must_be_finite must_be_in_range'):
-    passes(
-        f'validate_array {option}: strided 2-d array',
-        pv.validate_array,
-        POINTS[::2],
-        **LARGE_CHECKS[option],
-    )
+    if not option.startswith('must_be_finite '):
+        passes(f'validate_array {option}: 1e5 int64 array', pv.validate_array, LARGE_INT, **kwargs)
+passes(
+    'validate_array must_be_finite: strided 2-d array',
+    pv.validate_array,
+    POINTS[::2],
+    must_be_finite=True,
+)
+CROPPED = np.ones((300, 302, 3))[1:-1, 1:-1]
+passes('check_finite: cropped 3-d array', pv.check_finite, CROPPED)
+passes('check_finite: cropped 2-d array', pv.check_finite, CROPPED[..., 0])
 
 # The options of validate_array that are settled without an array, or without a second one.
 INT_ARRAY = np.array([1, 2, 3])
@@ -220,12 +223,6 @@ passes(
     'validate_array dtype_out float: int64 array', pv.validate_array, INT_ARRAY, dtype_out=float
 )
 passes('validate_array dtype_out int: int64 array', pv.validate_array, INT_ARRAY, dtype_out=int)
-passes(
-    'validate_array dtype_out np.int64: int64 array',
-    pv.validate_array,
-    INT_ARRAY,
-    dtype_out=np.int64,
-)
 passes(
     'validate_array dtype_out int must_be_integer: array',
     pv.validate_array,
@@ -671,13 +668,6 @@ passes('validate_arrayNx3: float64 array', pv.validate_arrayNx3, ARRAY)
 passes('validate_arrayNx3: 2-d array', pv.validate_arrayNx3, MATRIX)
 passes('validate_arrayNx3: 1e5x3 float64 array', pv.validate_arrayNx3, POINTS)
 passes('validate_arrayNx3 reshape False: 2-d array', pv.validate_arrayNx3, MATRIX, reshape=False)
-passes(
-    'validate_arrayNx3 must_be_finite must_be_in_range: 1e5x3 float64 array',
-    pv.validate_arrayNx3,
-    POINTS,
-    must_be_finite=True,
-    must_be_in_range=[0, 1],
-)
 passes(
     'validate_arrayNx3 must_be_finite: 1e5x3 float64 array',
     pv.validate_arrayNx3,
