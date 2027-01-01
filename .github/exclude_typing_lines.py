@@ -1,4 +1,4 @@
-"""Drop the lines coverage excludes from mypy's Cobertura typing report."""
+"""Drop the lines coverage excludes from mypy's Cobertura typing report and check its total."""
 
 from __future__ import annotations
 
@@ -42,8 +42,8 @@ def excluded_lines(source: str, patterns: list[re.Pattern[str]]) -> set[int]:
     return excluded
 
 
-def main(report: Path) -> None:
-    """Rewrite ``report`` without the lines ``[tool.coverage.report]`` excludes."""
+def main(report: Path, minimum: float) -> int:
+    """Rewrite ``report`` without the excluded lines and return 1 if its total is too low."""
     config = tomllib.loads(Path('pyproject.toml').read_text())
     patterns = [
         re.compile(p, re.MULTILINE) for p in config['tool']['coverage']['report']['exclude_also']
@@ -66,6 +66,15 @@ def main(report: Path) -> None:
     root.set('line-rate', f'{hit / total:.4f}' if total else '1')
     tree.write(report)
 
+    for cls in tree.iter('class'):
+        missed = [line.get('number', '') for line in cls.iter('line') if line.get('hits') == '0']
+        if missed:
+            sys.stdout.write(f'{cls.get("filename")}: {", ".join(missed)}\n')
+    percent = 100 * hit / total if total else 100.0
+    sys.stdout.write(f'Typing coverage: {percent:.2f}% ({hit} of {total} lines)')
+    sys.stdout.write(f', minimum {minimum}%\n')
+    return int(percent < minimum)
+
 
 if __name__ == '__main__':
-    main(Path(sys.argv[1]))
+    sys.exit(main(Path(sys.argv[1]), float(sys.argv[2])))

@@ -1,5 +1,11 @@
-# Test coverage, typing coverage and the test coverage of the C extension are
-# uploaded under separate flags so no number hides another.
+# Codecov only reports. The coverage, c-coverage and typing jobs in
+# .github/workflows/ci.yml hold the minimums and fail when one is missed.
+coverage:
+  status:
+    project: false
+    patch: false
+
+# Separate flags, so that no number hides another.
 flags:
   tests:
     paths: [pyvista_validation/]
@@ -10,28 +16,3 @@ flags:
   c:
     paths: [src/fast/]
     carryforward: true
-
-coverage:
-  status:
-    project:
-      tests:
-        flags: [tests]
-        target: 95%
-      typing:
-        flags: [typing]
-        # Overloads are excluded; lines where NumPy's stubs return Any stay imprecise.
-        target: 97.5%
-      c:
-        flags: [c]
-        informational: true
-    patch:
-      tests:
-        flags: [tests]
-        target: 95%
-      typing:
-        flags: [typing]
-        # Overloads are excluded; lines where NumPy's stubs return Any stay imprecise.
-        target: 98.5%
-      c:
-        flags: [c]
-        informational: true
