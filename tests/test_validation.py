@@ -2249,6 +2249,39 @@ def test_validate_rotation_rejects_a_non_finite_vtk_matrix():
         validate_rotation(matrix)
 
 
+@pytest.mark.parametrize('function', [validate_transform3x3, validate_transform4x4])
+@pytest.mark.parametrize('size', [3, 4])
+def test_validate_transform_reports_the_dtype_of_an_array(function, size):
+    real = re.escape('Transform must have real numbers.')
+    for array in (np.eye(size, dtype=bool), np.eye(size, dtype=complex), np.eye(size).astype(str)):
+        with pytest.raises(TypeError, match=real):
+            function(array)
+        with pytest.raises(TypeError, match=real):
+            function(array.tolist())
+    huge = np.eye(size, dtype=int).tolist()
+    huge[0][0] = 2**64
+    with pytest.raises(TypeError, match='Object arrays are not supported'):
+        function(huge)
+
+
+class ArrayRaises:
+    """Object whose conversion to an array fails."""
+
+    def __array__(self, dtype=None, copy=None):
+        """Refuse to convert."""
+        msg = 'no array'
+        raise TypeError(msg)
+
+
+@pytest.mark.parametrize('function', [validate_transform3x3, validate_transform4x4])
+@pytest.mark.parametrize(
+    'transform', ['abc', b'abc', None, True, 1j, object(), {}, {1, 2}, len, ArrayRaises()]
+)
+def test_validate_transform_rejects_what_is_not_array_like(function, transform):
+    with pytest.raises(TypeError, match='Input transform must be one of:'):
+        function(transform)
+
+
 def test_validate_transform4x4_rejects_non_finite_values():
     with pytest.raises(ValueError, match=re.escape('Transform must have finite values.')):
         validate_transform4x4(np.full((4, 4), np.nan))

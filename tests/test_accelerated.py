@@ -585,6 +585,19 @@ def test_non_finite_transform_objects_agree(transform, pure):
     assert_same(pyvista_validation.validate_rotation, pure.validate_rotation, transform)
 
 
+@pytest.mark.parametrize('size', [3, 4])
+def test_transforms_agree_on_arrays_that_are_not_real(size, pure):
+    huge = np.eye(size, dtype=int).tolist()
+    huge[0][0] = 2**64
+    arrays = [
+        np.eye(size, dtype=bool), np.eye(size, dtype=complex), np.eye(size).astype(str),
+        np.eye(size, dtype=object), np.eye(size, dtype=bool).tolist(), huge, True, 1j, b'abc', {},
+    ]  # fmt: skip
+    for array in arrays:
+        for name in ('validate_transform4x4', 'validate_transform3x3', 'validate_rotation'):
+            assert_same(getattr(pyvista_validation, name), getattr(pure, name), array)
+
+
 def axes_inputs():
     """Return argument tuples for validate_axes, valid and not."""
     eye = np.eye(3)

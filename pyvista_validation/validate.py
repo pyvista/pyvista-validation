@@ -1296,7 +1296,7 @@ def validate_transform4x4(
             name=name,
         )
     except TypeError:
-        # Not array-like; only now touch the lazy VTK and SciPy imports
+        # Not a real array; only now touch the lazy VTK and SciPy imports
         if isinstance(transform, _lazy_import.vtkMatrix4x4):
             return _validate_vtkmatrix(transform, (4, 4), must_be_finite, name)
         if isinstance(transform, _lazy_import.vtkTransform):
@@ -1306,6 +1306,8 @@ def validate_transform4x4(
         if is_vtkmatrix3x3 or isinstance(transform, _lazy_import.Rotation):
             other = cast('_lazy_import.vtkMatrix3x3 | _lazy_import.Rotation[tuple[()]]', transform)
             arr = validate_transform3x3(other, must_be_finite=must_be_finite, name=name)
+        elif _is_array_like(transform):
+            raise
         else:
             msg = (
                 'Input transform must be one of:\n'
@@ -1390,13 +1392,15 @@ def validate_transform3x3(
             name=name,
         )
     except TypeError:
-        # Not array-like; only now touch the lazy VTK and SciPy imports
+        # Not a real array; only now touch the lazy VTK and SciPy imports
         if isinstance(transform, _lazy_import.vtkMatrix3x3):
             return _validate_vtkmatrix(transform, (3, 3), must_be_finite, name)
         if isinstance(transform, _lazy_import.Rotation):
             return validate_transform3x3(
                 transform.as_matrix(), must_be_finite=must_be_finite, name=name
             )
+        if _is_array_like(transform):
+            raise
 
     error_message = (
         f'Input transform must be one of:\n'
@@ -1406,6 +1410,16 @@ def validate_transform3x3(
         f'Got {reprlib.repr(transform)} with type {type(transform)} instead.'
     )
     raise TypeError(error_message)
+
+
+def _is_array_like(obj: object) -> bool:
+    """Return whether an object is an array or NumPy reads it as one with dimensions."""
+    if isinstance(obj, np.ndarray):
+        return True
+    try:
+        return np.ndim(cast('npt.ArrayLike', obj)) > 0
+    except (TypeError, ValueError):
+        return False
 
 
 def _validate_vtkmatrix(
