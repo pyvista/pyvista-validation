@@ -87,6 +87,68 @@ static PyObject *small_array(const small *s)
     return array;
 }
 
+/* Whether a list or tuple item is a float or a NumPy float64. */
+static inline int float_item(PyObject *item)
+{
+    return PyFloat_CheckExact(item) || Py_TYPE(item) == &PyDoubleArrType_Type;
+}
+
+/* The array NumPy makes of a flat list or tuple of floats and ints that is longer than small
+ * input: a new reference, or NULL with no error set for anything else. */
+static PyObject *flat_array(PyObject *obj)
+{
+    int is_tuple = PyTuple_CheckExact(obj);
+    if (!is_tuple && !PyList_CheckExact(obj)) {
+        return NULL;
+    }
+    npy_intp n = is_tuple ? PyTuple_Size(obj) : PyList_Size(obj);
+    if (n <= SMALL) {
+        return NULL;
+    }
+    /* One float makes the array float64, as NumPy types it */
+    int integer = 1;
+    for (npy_intp k = 0; k < n; k++) {
+        PyObject *item = is_tuple ? PyTuple_GetItem(obj, k) : PyList_GetItem(obj, k);
+        if (float_item(item)) {
+            integer = 0;
+        }
+        else if (!PyLong_CheckExact(item)) {
+            return NULL;
+        }
+    }
+    PyObject *array = PyArray_SimpleNew(1, &n, integer ? default_int : NPY_DOUBLE);
+    if (array == NULL) {
+        PyErr_Clear();
+        return NULL;
+    }
+    void *data = PyArray_DATA((PyArrayObject *)array);
+    for (npy_intp k = 0; k < n; k++) {
+        PyObject *item = is_tuple ? PyTuple_GetItem(obj, k) : PyList_GetItem(obj, k);
+        if (!integer && float_item(item)) {
+            ((npy_double *)data)[k] = PyFloat_AsDouble(item);
+            continue;
+        }
+        int overflow;
+        long long value = PyLong_AsLongLongAndOverflow(item, &overflow);
+        /* NumPy widens the array, or leaves int64, for an int beyond the default integer */
+        if (overflow != 0 ||
+            (integer && default_int_is_narrow && (value < NPY_MIN_INT32 || value > NPY_MAX_INT32))) {
+            Py_DECREF(array);
+            return NULL;
+        }
+        if (!integer) {
+            ((npy_double *)data)[k] = (npy_double)value;
+        }
+        else if (default_int_is_narrow) {
+            ((npy_int32 *)data)[k] = (npy_int32)value;
+        }
+        else {
+            ((npy_int64 *)data)[k] = value;
+        }
+    }
+    return array;
+}
+
 /* must_be_in_range and the bound flags, added to `spec`. 0 to fall back. */
 static int read_range(PyObject *const *a, values_spec *spec)
 {
@@ -120,19 +182,10 @@ static int may_hold_huge_integers(PyObject *input, PyArrayObject *array)
 /* Whether every element of `array`, made from `input`, leaves through a cast to `dtype` as
  * NumPy casts it: 1, or 0 when an integer `dtype` cannot hold an element, the input may hold
  * integers that only Python keeps exact, or the check is left to Python. */
-static int integer_cast_ok(PyObject *input, PyArrayObject *array, PyObject *dtype)
+static int integer_cast_ok(PyObject *input, PyArrayObject *array, const out_dtype *dtype)
 {
-    if (dtype == (PyObject *)&PyFloat_Type) {
-        return 1;
-    }
-    PyArray_Descr *descr = NULL;
-    if (!PyArray_DescrConverter(dtype, &descr)) {
-        PyErr_Clear();
-        return 0;
-    }
-    int to = descr->type_num, from = PyArray_TYPE(array);
-    int bits = 8 * (int)PyDataType_ELSIZE(descr);
-    Py_DECREF(descr);
+    int to = dtype->typenum, from = PyArray_TYPE(array);
+    int bits = dtype->bits;
     if (!PyTypeNum_ISINTEGER(to) || !(PyTypeNum_ISINTEGER(from) || PyTypeNum_ISFLOAT(from)) ||
         PyArray_SIZE(array) == 0 || PyArray_CanCastSafely(from, to)) {
         return 1;
@@ -168,29 +221,58 @@ static int integer_cast_ok(PyObject *input, PyArrayObject *array, PyObject *dtyp
     return values_ok(array, &spec) == 1;
 }
 
-/* Whether integer_cast_ok checks that every value of the array is a whole number. */
-static int cast_checks_whole(PyArrayObject *array, PyObject *dtype)
+#define SMALL_CAST 64
+
+/* astype of a few int64 elements to float64, or of float64 ones to a 64-bit integer, in at
+ * most one dimension: a new reference, or NULL with no error set for any other cast. The C
+ * cast of a float is exact only for the whole numbers in range that integer_cast_ok passes. */
+static PyObject *small_cast(PyArrayObject *array, const out_dtype *dtype)
 {
-    if (!PyTypeNum_ISFLOAT(PyArray_TYPE(array)) || dtype == (PyObject *)&PyFloat_Type) {
-        return 0;
+    int from = PyArray_TYPE(array), to = dtype->typenum, ndim = PyArray_NDIM(array);
+    int from_int = PyTypeNum_ISSIGNED(from) && PyArray_ITEMSIZE(array) == 8;
+    int to_int = from == NPY_DOUBLE && PyTypeNum_ISSIGNED(to) && dtype->bits == 64;
+    if (!((from_int && to == NPY_DOUBLE) || to_int) || !dtype->native || ndim > 1 ||
+        !PyArray_CheckExact(array) || !PyArray_ISBEHAVED_RO(array) ||
+        PyArray_SIZE(array) > SMALL_CAST) {
+        return NULL;
     }
-    if (dtype == (PyObject *)&PyLong_Type) {
-        return 1;
-    }
-    PyArray_Descr *descr = NULL;
-    if (!PyArray_DescrConverter(dtype, &descr)) {
+    npy_intp n = PyArray_SIZE(array), stride = ndim ? PyArray_STRIDE(array, 0) : 0;
+    /* A new contiguous array of the dtype itself, as astype makes */
+    Py_INCREF((PyObject *)dtype->descr);
+    PyObject *fresh = PyArray_NewFromDescr(&PyArray_Type, dtype->descr, ndim, &n, NULL, NULL, 0, NULL);
+    if (fresh == NULL) {
         PyErr_Clear();
-        return 0;
+        return NULL;
     }
-    int whole = PyTypeNum_ISINTEGER(descr->type_num);
-    Py_DECREF(descr);
-    return whole;
+    const char *p = PyArray_BYTES(array);
+    void *data = PyArray_DATA((PyArrayObject *)fresh);
+    for (npy_intp k = 0; k < n; k++, p += stride) {
+        if (to_int) {
+            ((npy_int64 *)data)[k] = (npy_int64)*(const npy_double *)p;
+        }
+        else {
+            ((npy_double *)data)[k] = (npy_double)*(const npy_int64 *)p;
+        }
+    }
+    return fresh;
+}
+
+/* The array as dtype_out: a new reference, or FALLBACK when a value would change. */
+static PyObject *cast_out(PyObject *input, PyArrayObject *array, const out_dtype *dtype)
+{
+    if (!integer_cast_ok(input, array, dtype)) {
+        RETURN_FALLBACK;
+    }
+    /* integer_cast_ok has passed, which the cast of floats in small_cast relies on */
+    PyObject *cast = small_cast(array, dtype);
+    return cast != NULL ? cast : cast_to(array, dtype);
 }
 
 /* validate_array of small input as a list, tuple or number, without an array: a new
  * reference, NULL with no error set for a call that goes through NumPy instead, or NULL
  * with the error set when memory runs out. */
-static PyObject *small_core(PyObject *const *a, small *s, values_spec *spec, int as_tuple)
+static PyObject *small_core(PyObject *const *a, small *s, values_spec *spec, int as_tuple,
+                            int sorted_)
 {
     /* Only `float` and `int` are converted here, and only as NumPy defines the conversion */
     PyObject *dtype_out = GIVEN(a[A_DTYPE_OUT]) ? a[A_DTYPE_OUT] : NULL;
@@ -198,6 +280,18 @@ static PyObject *small_core(PyObject *const *a, small *s, values_spec *spec, int
     int to_int = dtype_out == (PyObject *)&PyLong_Type;
     if (dtype_out != NULL && !to_float && !to_int) {
         return NULL;
+    }
+    if (GIVEN(a[A_DTYPE])) {
+        /* The dtype of the array NumPy makes, which holds wide ints where the default is narrow */
+        if (s->integer && default_int_is_narrow) {
+            return NULL;
+        }
+        PyArray_Descr *descr = PyArray_DescrFromType(s->integer ? default_int : NPY_DOUBLE);
+        int match = subdtype_ok(descr, a[A_DTYPE]);
+        Py_DECREF((PyObject *)descr);
+        if (match != 1) {
+            return NULL;
+        }
     }
 
     if (GIVEN(a[A_SHAPE]) && dims_ok(&s->n, s->ndim, a[A_SHAPE]) != 1) {
@@ -243,6 +337,21 @@ static PyObject *small_core(PyObject *const *a, small *s, values_spec *spec, int
     if ((spec->nonnegative || spec->finite || spec->integer || spec->low_set) &&
         !(s->integer ? check_int64(s->i, s->n, 1, spec) : check_double(s->d, s->n, 1, spec))) {
         return NULL;
+    }
+    /* A number is sorted under True; its dict, and a named axis, go through NumPy */
+    if (sorted_ && s->ndim == 0 && !PyBool_Check(a[A_SORTED])) {
+        return NULL;
+    }
+    if (sorted_ && s->ndim == 1) {
+        int ascending, strict;
+        PyObject *axis;
+        if (!read_sorted_spec(a[A_SORTED], &ascending, &strict, &axis) || axis != NULL) {
+            return NULL;
+        }
+        int mode = ascending ? (strict ? 1 : 0) : (strict ? 3 : 2);
+        if (!(s->integer ? sorted_int64(s->i, s->n, 1, mode) : sorted_double(s->d, s->n, 1, mode))) {
+            return NULL;
+        }
     }
 
     int integer = s->integer;
@@ -307,15 +416,15 @@ static PyObject *array_core(PyObject *const *a)
     values_spec spec = {nonnegative, finite, integer, 0, 0};
     small s;
     int is_small = read_small(a[A_ARR], &s);
-    if (is_small && (to_tuple_ || to_list_) && !sorted_ && !unique && !GIVEN(a[A_DTYPE])) {
+    if (is_small && (to_tuple_ || to_list_) && !unique) {
         small scratch = s;
-        PyObject *direct = small_core(a, &scratch, &spec, to_tuple_);
+        PyObject *direct = small_core(a, &scratch, &spec, to_tuple_, sorted_);
         if (direct != NULL || PyErr_Occurred()) {
             return direct;
         }
     }
 
-    PyObject *out = is_small ? small_array(&s) : NULL;
+    PyObject *out = is_small ? small_array(&s) : flat_array(a[A_ARR]);
     if (out == NULL) {
         out = as_array(a[A_ARR], as_any, copy);
     }
@@ -323,10 +432,13 @@ static PyObject *array_core(PyObject *const *a)
         return out;
     }
     PyArrayObject *array = (PyArrayObject *)out;
-#define DECLINE          \
-    do {                 \
-        Py_DECREF(out);  \
-        RETURN_FALLBACK; \
+    PyObject *dtype_out = GIVEN(a[A_DTYPE_OUT]) ? a[A_DTYPE_OUT] : NULL;
+    out_dtype target = {0, 0, 0, NULL};
+#define DECLINE                                \
+    do {                                       \
+        Py_XDECREF((PyObject *)target.descr);  \
+        Py_DECREF(out);                        \
+        RETURN_FALLBACK;                       \
     } while (0)
 
     if (must_be_real && !is_real_type(PyArray_TYPE(array))) {
@@ -418,9 +530,15 @@ static PyObject *array_core(PyObject *const *a)
     if (GIVEN(a[A_RANGE]) && !read_range(a, &spec)) {
         DECLINE;
     }
-    /* The cast to an integer dtype_out checks for whole numbers itself */
-    if (spec.integer && GIVEN(a[A_DTYPE_OUT]) && cast_checks_whole(array, a[A_DTYPE_OUT])) {
-        spec.integer = 0;
+    /* The cast of floats to an integer dtype_out checks for whole, finite numbers itself */
+    if (dtype_out != NULL && (spec.integer || (spec.finite && dtype_out == (PyObject *)&PyLong_Type)) &&
+        PyTypeNum_ISFLOAT(PyArray_TYPE(array))) {
+        if (!read_out(dtype_out, &target)) {
+            DECLINE;
+        }
+        if (PyTypeNum_ISINTEGER(target.typenum)) {
+            spec.integer = spec.finite = 0;
+        }
     }
     if ((spec.nonnegative || spec.finite || spec.integer || spec.low_set) &&
         values_ok(array, &spec) != 1) {
@@ -433,6 +551,10 @@ static PyObject *array_core(PyObject *const *a)
             sorted_ok(array, ascending, strict, axis) != 1) {
             DECLINE;
         }
+        /* Elements in strict order along their one axis are unique */
+        if (strict && PyArray_NDIM(array) <= 1 && unique_supported(array)) {
+            unique = 0;
+        }
     }
 
     if (unique && unique_ok(array, 1) != 1) {
@@ -440,15 +562,15 @@ static PyObject *array_core(PyObject *const *a)
     }
 
     /* Integers beyond int64 leave exactly, which Python does from the sequence itself */
-    if (!GIVEN(a[A_DTYPE_OUT]) && (to_tuple_ || to_list_) &&
-        may_hold_huge_integers(a[A_ARR], array)) {
+    if (dtype_out == NULL && (to_tuple_ || to_list_) && may_hold_huge_integers(a[A_ARR], array)) {
         DECLINE;
     }
-    if (GIVEN(a[A_DTYPE_OUT])) {
-        if (!integer_cast_ok(a[A_ARR], array, a[A_DTYPE_OUT])) {
+    if (dtype_out != NULL) {
+        if (target.descr == NULL && !read_out(dtype_out, &target)) {
             DECLINE;
         }
-        PyObject *cast = cast_to(array, a[A_DTYPE_OUT]);
+        PyObject *cast = cast_out(a[A_ARR], array, &target);
+        Py_XDECREF((PyObject *)target.descr);
         Py_DECREF(out);
         if (cast == FALLBACK) {
             return cast;
@@ -532,6 +654,7 @@ static struct {
     PyObject *three;            /* (3,) */
     PyObject *dimensionalities; /* [0, 3] */
     PyObject *int_type;         /* int */
+    PyObject *int_range;        /* [0, the largest int] */
 } spec;
 
 static int build_specs(void)
@@ -702,6 +825,14 @@ static PyObject *integer_limit(PyObject *dtype)
     return PyLong_FromUnsignedLongLong(limit);
 }
 
+/* The range validate_arrayN_unsigned gives the builtin `int`, built once. */
+static int build_int_range(void)
+{
+    PyObject *limit = integer_limit(spec.int_type);
+    spec.int_range = limit == NULL ? NULL : Py_BuildValue("[iN]", 0, limit);
+    return spec.int_range == NULL ? -1 : 0;
+}
+
 static PyObject *fast_validate_arrayN_unsigned(PyObject *const *args, Py_ssize_t nargs,
                                                PyObject *kwnames)
 {
@@ -712,13 +843,19 @@ static PyObject *fast_validate_arrayN_unsigned(PyObject *const *args, Py_ssize_t
     if (a[A_DTYPE_OUT] == NULL) {
         a[A_DTYPE_OUT] = spec.int_type;
     }
-    PyObject *limit = integer_limit(a[A_DTYPE_OUT]);
-    if (limit == NULL) {
-        RETURN_FALLBACK;
+    PyObject *range;
+    if (a[A_DTYPE_OUT] == spec.int_type) {
+        range = Py_NewRef(spec.int_range);
     }
-    PyObject *range = Py_BuildValue("[iN]", 0, limit);
-    if (range == NULL) {
-        return NULL;
+    else {
+        PyObject *limit = integer_limit(a[A_DTYPE_OUT]);
+        if (limit == NULL) {
+            RETURN_FALLBACK;
+        }
+        range = Py_BuildValue("[iN]", 0, limit);
+        if (range == NULL) {
+            return NULL;
+        }
     }
     a[A_RANGE] = range;
     a[A_INTEGER] = Py_True;
@@ -1083,6 +1220,15 @@ static double dot3(const double *a, const double *b)
 /* The values of a real array as doubles, in C order. 0 when there are not `count` of them. */
 static int read_doubles(PyObject *array, double *out, int count)
 {
+    if (PyArray_TYPE((PyArrayObject *)array) == NPY_DOUBLE &&
+        PyArray_ISCARRAY_RO((PyArrayObject *)array)) {
+        /* The doubles themselves, in C order */
+        int ok = PyArray_SIZE((PyArrayObject *)array) == count;
+        if (ok) {
+            memcpy(out, PyArray_DATA((PyArrayObject *)array), count * sizeof(double));
+        }
+        return ok;
+    }
     PyObject *doubles = PyArray_FromArray((PyArrayObject *)array, PyArray_DescrFromType(NPY_DOUBLE),
                                           NPY_ARRAY_CARRAY_RO | NPY_ARRAY_FORCECAST);
     if (doubles == NULL) {
@@ -1157,6 +1303,12 @@ static PyObject *fast_validate_axes(PyObject *const *args, Py_ssize_t nargs, PyO
         }
         double *vectors = (double *)PyArray_DATA((PyArrayObject *)axes_array);
         for (Py_ssize_t i = 0; i < nargs; i++) {
+            small s;
+            if (read_small(args[i], &s) && s.ndim == 1 && s.n == 3) {
+                /* Three numbers are the row validate_array3 makes of them */
+                memcpy(vectors + 3 * i, s.d, 3 * sizeof(double));
+                continue;
+            }
             PyObject *b[A_COUNT] = {NULL};
             b[A_ARR] = args[i];
             b[A_SHAPE] = spec.three_shapes[1];
