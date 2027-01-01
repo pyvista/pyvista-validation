@@ -66,8 +66,14 @@ Documentation = 'https://validation.pyvista.org/'
 Homepage = 'https://github.com/pyvista/pyvista-validation'
 
 [tool.cibuildwheel]
-# One stable-ABI wheel per platform; the test matrix covers the other Pythons.
-build = 'cp311-*'
+# One stable-ABI wheel for each platform cvista has wheels for; the test matrix covers the other
+# Pythons.
+build = [
+  'cp311-macosx_arm64',
+  'cp311-manylinux_aarch64',
+  'cp311-manylinux_x86_64',
+  'cp311-win_amd64',
+]
 build-verbosity = 1
 test-command = 'python -c "from pyvista_validation import _accelerate; assert _accelerate.enabled" && pytest {project}/tests --ignore={project}/tests/typing --no-cov -q'
 test-requires = ['pytest', 'pytest-cov']
