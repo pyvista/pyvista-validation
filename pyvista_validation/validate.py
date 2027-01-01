@@ -35,8 +35,11 @@ from pyvista_validation._cast_array import _is_huge_int
 from pyvista_validation._cast_array import _object_array_error
 from pyvista_validation._cast_array import _to_tuple
 from pyvista_validation._cast_array import _tolist
+from pyvista_validation.check import _dims
 from pyvista_validation.check import _dtype_of
 from pyvista_validation.check import _issubdtype
+from pyvista_validation.check import _size
+from pyvista_validation.check import _sizes
 from pyvista_validation.check import check_contains
 from pyvista_validation.check import check_finite
 from pyvista_validation.check import check_integer
@@ -784,7 +787,8 @@ def validate_array(
         Reshape the output array to a new shape with :func:`np.reshape`.
         The shape should be compatible with the original shape. If an
         integer, then the result will be a 1-D array of that length. One
-        shape dimension can be -1.
+        shape dimension can be -1. A ``ValueError`` is raised for an array
+        subclass that cannot have the shape, such as ``np.matrix``.
 
     broadcast_to : int | tuple[int, ...], optional
         Broadcast the array with :func:`np.broadcast_to` to a
@@ -862,19 +866,26 @@ def validate_array(
 
     # Check shape
     if must_have_shape is not None:
+        if type(must_have_shape) not in (int, tuple, list):
+            _dims(must_have_shape, 'must_have_shape')
         check_shape(arr_out, must_have_shape, name=name)
     if must_have_ndim is not None:
+        if type(must_have_ndim) is not int:
+            _sizes(must_have_ndim, 'must_have_ndim')
         check_ndim(arr_out, ndim=must_have_ndim, name=name)
 
     # Do reshape _after_ checking shape to prevent unexpected reshaping
-    if (
-        reshape_to is not None
-        and arr_out.shape != reshape_to
-        and _changes_shape(arr_out.shape, reshape_to)
-    ):
-        arr_out = arr_out.reshape(reshape_to)
-    if broadcast_to is not None and arr_out.shape != broadcast_to:
-        arr_out = np.broadcast_to(arr_out, broadcast_to, subok=True)
+    if reshape_to is not None:
+        reshape_to = _dims(reshape_to, 'reshape_to')
+        if arr_out.shape != reshape_to and _changes_shape(arr_out.shape, reshape_to):
+            arr_out = arr_out.reshape(reshape_to)
+            if type(arr_out) is not np.ndarray and not _has_shape(arr_out, reshape_to):
+                msg = f'{name} of type {type(arr_out)} cannot be reshaped to shape {reshape_to}.'
+                raise ValueError(msg)
+    if broadcast_to is not None:
+        broadcast_to = _dims(broadcast_to, 'broadcast_to')
+        if arr_out.shape != broadcast_to:
+            arr_out = _broadcast(arr_out, broadcast_to, name)
 
     # Check length _after_ reshaping otherwise length may be wrong
     if (
@@ -882,6 +893,12 @@ def validate_array(
         or must_have_min_length is not None
         or must_have_max_length is not None
     ):
+        if must_have_length is not None and type(must_have_length) is not int:
+            _sizes(must_have_length, 'must_have_length')
+        if must_have_min_length is not None and type(must_have_min_length) is not int:
+            _size(must_have_min_length, 'must_have_min_length')
+        if must_have_max_length is not None and type(must_have_max_length) is not int:
+            _size(must_have_max_length, 'must_have_max_length')
         check_length(
             arr_out,
             exact_length=must_have_length,
@@ -2294,6 +2311,32 @@ def validate_dimensionality(
     return cast(
         '_DimensionalityOut', validate_array(cast('npt.NDArray[_Scalar]', value), **kwargs)
     )
+
+
+def _has_shape(array: npt.NDArray[np.generic[object]], shape: int | tuple[int, ...], /) -> bool:
+    """Return whether an array has a shape, with -1 standing for any size."""
+    dims = (shape,) if isinstance(shape, int) else shape
+    return array.ndim == len(dims) and all(
+        dim in (-1, size) for dim, size in zip(dims, array.shape, strict=True)
+    )
+
+
+def _broadcast(
+    array: npt.NDArray[_AnyScalar], shape: int | tuple[int, ...], name: str, /
+) -> npt.NDArray[_AnyScalar]:
+    """Broadcast an array to a shape, raising if a subclass cannot have it."""
+    if type(array) is np.ndarray:
+        return np.broadcast_to(array, shape)
+    try:
+        out = np.broadcast_to(array, shape, subok=True)
+    except ValueError:
+        # The error is NumPy's own unless only the subclass rejects the shape
+        np.broadcast_to(array, shape)
+        out = None
+    if out is None or not _has_shape(out, shape):
+        msg = f'{name} of type {type(array)} cannot be broadcast to shape {shape}.'
+        raise ValueError(msg)
+    return out
 
 
 def _changes_shape(shape: tuple[int, ...], reshape_to: object, /) -> bool:

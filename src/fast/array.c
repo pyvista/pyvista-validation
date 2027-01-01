@@ -61,6 +61,20 @@ static int is_real_type(int typenum)
     return PyTypeNum_ISINTEGER(typenum) || PyTypeNum_ISFLOAT(typenum);
 }
 
+/* A Python or NumPy integer as a double; 0 for anything else, a boolean included. */
+static int integer_as_double(PyObject *obj, double *value)
+{
+    if (PyBool_Check(obj) || !(PyLong_Check(obj) || PyArray_IsScalar(obj, Integer))) {
+        return 0;
+    }
+    *value = PyFloat_AsDouble(obj);
+    if (*value == -1.0 && PyErr_Occurred()) {
+        PyErr_Clear();
+        return 0;
+    }
+    return 1;
+}
+
 /* A Python number as a double; 0 when it is not one Python would accept as a number. */
 static int as_double(PyObject *obj, double *value)
 {
@@ -85,6 +99,9 @@ static int as_double(PyObject *obj, double *value)
  * one the fast path takes (Python then validates or rejects it). */
 static int read_dims(PyObject *spec, npy_intp *dims, npy_intp lowest)
 {
+    if (PyBool_Check(spec)) {
+        return -1;
+    }
     if (PyLong_Check(spec)) {
         long d = PyLong_AsLong(spec);
         if ((d == -1 && PyErr_Occurred()) || d < lowest) {
@@ -103,7 +120,7 @@ static int read_dims(PyObject *spec, npy_intp *dims, npy_intp lowest)
     }
     for (Py_ssize_t i = 0; i < n; i++) {
         PyObject *item = PyTuple_GetItem(spec, i);
-        if (!PyLong_Check(item)) {
+        if (!PyLong_Check(item) || PyBool_Check(item)) {
             return -1;
         }
         long d = PyLong_AsLong(item);
@@ -157,17 +174,19 @@ static int shape_ok(PyArrayObject *array, PyObject *spec)
     return dims_ok(PyArray_DIMS(array), PyArray_NDIM(array), spec);
 }
 
-/* Read the numbers an array-like holds as doubles, for the small specs that name sizes.
- * Returns the count, or -1 when they are not plain real numbers. */
+/* Read the integers a NumPy integer or an integer array of at most one dimension holds as
+ * doubles, for the small specs that name sizes. Returns the count, or -1 for anything else. */
 static Py_ssize_t read_numbers(PyObject *spec, double **numbers, PyObject **holder)
 {
+    if (!PyArray_Check(spec) && !PyArray_IsScalar(spec, Integer)) {
+        return -1;
+    }
     PyArrayObject *array = (PyArrayObject *)PyArray_FromAny(spec, NULL, 0, 0, 0, NULL);
     if (array == NULL) {
         PyErr_Clear();
         return -1;
     }
-    int typenum = PyArray_TYPE(array);
-    if (!(is_real_type(typenum) || typenum == NPY_BOOL)) {
+    if (!PyTypeNum_ISINTEGER(PyArray_TYPE(array)) || PyArray_NDIM(array) > 1) {
         Py_DECREF(array);
         return -1;
     }
@@ -183,17 +202,40 @@ static Py_ssize_t read_numbers(PyObject *spec, double **numbers, PyObject **hold
     return PyArray_SIZE((PyArrayObject *)doubles);
 }
 
-/* Whether `value` is among the numbers of `spec`, the way `value in np.atleast_1d(spec)`
- * decides it. 1, 0, or -1 to fall back. */
-static int number_in(npy_intp value, PyObject *spec, int whole)
+/* Whether `value` equals a Python int. 1, 0, or -1 to fall back for anything else. */
+static int equals_int(npy_intp value, PyObject *spec)
 {
-    if (PyLong_Check(spec)) {
-        long v = PyLong_AsLong(spec);
-        if (v == -1 && PyErr_Occurred()) {
-            PyErr_Clear();
-            return -1;
+    if (!PyLong_CheckExact(spec) && (PyBool_Check(spec) || !PyLong_Check(spec))) {
+        return -1;
+    }
+    long v = PyLong_AsLong(spec);
+    if (v == -1 && PyErr_Occurred()) {
+        PyErr_Clear();
+        return -1;
+    }
+    return v == value;
+}
+
+/* Whether `value` is the integer `spec`, or among the integers of a list, a tuple or an
+ * array. 1, 0, or -1 to fall back. */
+static int number_in(npy_intp value, PyObject *spec)
+{
+    if (PyLong_CheckExact(spec) || PyLong_Check(spec)) {
+        return equals_int(value, spec);
+    }
+    if (PyList_Check(spec) || PyTuple_Check(spec)) {
+        Py_ssize_t n = PySequence_Size(spec);
+        int found = 0;
+        for (Py_ssize_t i = 0; i < n; i++) {
+            PyObject *item = PyList_Check(spec) ? PyList_GetItem(spec, i) : PyTuple_GetItem(spec, i);
+            int equal = item == NULL ? -1 : equals_int(value, item);
+            if (equal < 0) {
+                PyErr_Clear();
+                return -1;
+            }
+            found |= equal;
         }
-        return v == value;
+        return found;
     }
     double *numbers;
     PyObject *holder;
@@ -203,7 +245,8 @@ static int number_in(npy_intp value, PyObject *spec, int whole)
     }
     int found = 0;
     for (Py_ssize_t i = 0; i < n; i++) {
-        if (whole && numbers[i] != floor(numbers[i])) {
+        /* Beyond 2**53 a double no longer tells neighbouring integers apart */
+        if (fabs(numbers[i]) > 9007199254740992.0) {
             found = -1;
             break;
         }
@@ -219,16 +262,16 @@ static int number_in(npy_intp value, PyObject *spec, int whole)
 static int length_checks(npy_intp length, PyObject *exact, PyObject *minimum, PyObject *maximum)
 {
     if (exact != NULL) {
-        int found = number_in(length, exact, 1);
+        int found = number_in(length, exact);
         if (found != 1) {
             return found;
         }
     }
     double low = 0, high = 0;
-    if (minimum != NULL && (!as_double(minimum, &low) || !isfinite(low))) {
+    if (minimum != NULL && !integer_as_double(minimum, &low)) {
         return -1;
     }
-    if (maximum != NULL && (!as_double(maximum, &high) || !isfinite(high))) {
+    if (maximum != NULL && !integer_as_double(maximum, &high)) {
         return -1;
     }
     if (minimum != NULL && maximum != NULL && !(low <= high)) {
@@ -273,6 +316,20 @@ static PyArray_Descr *dtype_of(PyObject *obj)
     Py_INCREF((PyObject *)descr);
     Py_DECREF(array);
     return descr;
+}
+
+/* Whether an array has the dimensions given, -1 standing for any size. */
+static int has_dims(PyArrayObject *array, const npy_intp *dims, int nd)
+{
+    if (PyArray_NDIM(array) != nd) {
+        return 0;
+    }
+    for (int i = 0; i < nd; i++) {
+        if (dims[i] != -1 && dims[i] != PyArray_DIM(array, i)) {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 /* np.broadcast_to for a plain ndarray: a read-only view with zero strides where the array

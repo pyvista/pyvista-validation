@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import inspect
+import itertools
 import math
 import numbers
 import random
@@ -904,6 +905,79 @@ def test_integer_dtype_out_agrees(dtype_out, output, must_be_integer, pure):
         )  # fmt: skip
 
 
+# Options that name sizes: every type of value, valid or not, for every function that takes it.
+
+SIZE_VALUES = [
+    3, 0, 1, 2, 6, -1, -2, np.int64(3), np.int64(-2), np.uint8(6), True, False, np.True_, 2.0, 2.5,
+    np.float64(3.0), 2 + 0j, '2', None, [3], (3,), (2, 3), (3, 2), (-1,), (-1, 3), (1, 3), (), [],
+    (-2, 3), (True, 3), (2.0, 3), (np.int64(2), 3), ('2', 3), [1, 3, 6], [1, 2.0], [True, 2],
+    [[2]],
+    range(4), np.array(3), np.array([3]), np.array([2, 3]), np.array([2.0, 3.0]), np.array([True]),
+    np.array([[2, 3]]), np.array([2, 3], dtype=np.uint8), (2, 2, 2), 2**70, -(2**70),
+]  # fmt: skip
+SIZE_KEYS = [
+    'reshape_to', 'broadcast_to', 'must_have_shape', 'must_have_ndim', 'must_have_length',
+    'must_have_min_length', 'must_have_max_length',
+]  # fmt: skip
+SIZE_INPUTS = {
+    'array 2x3': np.arange(6.0).reshape(2, 3),
+    'array 3': np.array([1.0, 2.0, 3.0]),
+    'array 1x3': np.array([[1, 2, 3]]),
+    'list 3': [1.0, 2.0, 3.0],
+    'tuple 3': (1, 2, 3),
+    'list 1': [2],
+    'list 2': [0, 1],
+    'float': 2.0,
+    'int': 2,
+    'subclass': NdarraySubclass([1.0, 2.0, 3.0]),
+    'masked': np.ma.array([1.0, 2.0, 3.0], mask=[False, False, True]),
+}
+SIZE_FUNCTIONS = {
+    'validate_array': [{}, {'to_list': True}, {'to_tuple': True}, {'as_any': False}],
+    'validate_number': [{}, {'reshape': False}],
+    'validate_data_range': [{}],
+    'validate_arrayNx3': [{}, {'reshape': False}],
+    'validate_arrayN': [{}, {'reshape': False}],
+    'validate_arrayN_unsigned': [{}, {'reshape': False}],
+    'validate_array3': [{}, {'reshape': False}, {'broadcast': True}],
+    'validate_dimensionality': [{}, {'reshape': False}],
+}
+
+
+def agree(fast, slow, *args, **kwargs):
+    """Assert that the accelerated and the pure call agree, in the layout of an array too."""
+    expected = outcome(slow, *args, **kwargs)
+    actual = outcome(fast, *args, **kwargs)
+    compare(actual, expected)
+    if expected[0] == 'returned':
+        assert layout(actual[1]) == layout(expected[1]), (args, kwargs)
+
+
+@pytest.mark.parametrize('name', SIZE_FUNCTIONS)
+@pytest.mark.parametrize('key', SIZE_KEYS)
+def test_size_options_agree(name, key, pure):
+    fast, slow = getattr(pyvista_validation, name), getattr(pure, name)
+    for size, flags in itertools.product(SIZE_VALUES, SIZE_FUNCTIONS[name]):
+        for value in SIZE_INPUTS.values():
+            agree(fast, slow, value, **{key: size}, **flags)
+
+
+@pytest.mark.parametrize('size', SIZE_VALUES, ids=repr)
+def test_size_checks_agree(size, pure):
+    for value in [*SIZE_INPUTS.values(), 5, 1j, None, {1, 2}, 'abc', np.array(3)]:
+        assert_same(pyvista_validation.check_shape, pure.check_shape, value, size)
+        assert_same(pyvista_validation.check_shape, pure.check_shape, value, [size, (9, 9)])
+        assert_same(pyvista_validation.check_ndim, pure.check_ndim, value, size)
+        for allow_scalar in (False, True):
+            kwargs = {'allow_scalar': allow_scalar}
+            assert_same(pyvista_validation.check_length, pure.check_length, value, size, **kwargs)
+            for key in ('min_length', 'max_length'):
+                kwargs = {'allow_scalar': allow_scalar, key: size}
+                assert_same(pyvista_validation.check_length, pure.check_length, value, **kwargs)
+            kwargs = {'allow_scalar': allow_scalar, 'min_length': size, 'max_length': 3}
+            assert_same(pyvista_validation.check_length, pure.check_length, value, **kwargs)
+
+
 TIME_INPUTS = [
     np.timedelta64(5, 's'),
     np.array([1, 2], dtype='timedelta64[s]'),
@@ -1025,4 +1099,25 @@ def test_subdtype_of_none_agrees(value, pure):
         if value is not None and not isinstance(value, (type, str)):
             assert_same(
                 pyvista_validation.validate_array, pure.validate_array, value, must_have_dtype=base
+            )
+
+
+@pytest.mark.filterwarnings('ignore:the matrix subclass:PendingDeprecationWarning')
+def test_matrix_shapes_agree(pure):
+    matrices = [
+        np.matrix([[1.0, 2.0], [3.0, 4.0]]),
+        np.matrix([[1.0, 2.0, 3.0]]),
+        np.matrix([[5.0]]),
+    ]
+    shapes = [None, -1, 4, 3, (1, 4), (4,), (-1, 2), (2, 2), (1, 3), (2, 2, 2), (3, 3), (), (1, 1)]
+    for matrix, reshape_to, broadcast_to in itertools.product(matrices, shapes, shapes):
+        for as_any in (True, False):
+            assert_same(
+                pyvista_validation.validate_array, pure.validate_array, matrix,
+                reshape_to=reshape_to, broadcast_to=broadcast_to, as_any=as_any,
+            )  # fmt: skip
+    for name in ('validate_arrayN', 'validate_array3', 'validate_number', 'validate_arrayNx3'):
+        for matrix, as_any in itertools.product(matrices, (True, False)):
+            assert_same(
+                getattr(pyvista_validation, name), getattr(pure, name), matrix, as_any=as_any
             )

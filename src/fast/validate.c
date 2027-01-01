@@ -203,7 +203,7 @@ static PyObject *small_core(PyObject *const *a, small *s, values_spec *spec, int
     if (GIVEN(a[A_SHAPE]) && dims_ok(&s->n, s->ndim, a[A_SHAPE]) != 1) {
         return NULL;
     }
-    if (GIVEN(a[A_NDIM]) && number_in(s->ndim, a[A_NDIM], 0) != 1) {
+    if (GIVEN(a[A_NDIM]) && number_in(s->ndim, a[A_NDIM]) != 1) {
         return NULL;
     }
     npy_intp dims[MAXDIMS];
@@ -338,7 +338,7 @@ static PyObject *array_core(PyObject *const *a)
     if (GIVEN(a[A_SHAPE]) && shape_ok(array, a[A_SHAPE]) != 1) {
         DECLINE;
     }
-    if (GIVEN(a[A_NDIM]) && number_in(PyArray_NDIM(array), a[A_NDIM], 0) != 1) {
+    if (GIVEN(a[A_NDIM]) && number_in(PyArray_NDIM(array), a[A_NDIM]) != 1) {
         DECLINE;
     }
 
@@ -376,6 +376,10 @@ static PyObject *array_core(PyObject *const *a)
             }
             out = reshaped;
             array = (PyArrayObject *)out;
+            /* A subclass may keep a shape of its own, which Python reports */
+            if (!PyArray_CheckExact(array) && !has_dims(array, dims, n)) {
+                DECLINE;
+            }
         }
     }
     if (GIVEN(a[A_BROADCAST])) {
@@ -403,6 +407,9 @@ static PyObject *array_core(PyObject *const *a)
             }
             out = broadcast;
             array = (PyArrayObject *)out;
+            if (!PyArray_Check(out) || !has_dims(array, dims, n)) {
+                DECLINE;
+            }
         }
     }
 

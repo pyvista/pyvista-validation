@@ -474,11 +474,15 @@ def test_check_length_accepts_every_constraint_at_once():
 
 
 def test_check_length_accepts_any_of_several_exact_lengths():
-    check_length((1,), exact_length=[1, 2.0])
+    check_length((1,), exact_length=[1, 2])
+    check_length((1,), exact_length=(np.int64(1), 2))
+    check_length((1,), exact_length=np.array([1, 2]))
+    check_length((1,), exact_length=range(3))
 
 
 def test_check_length_rejects_a_non_integer_exact_length():
-    with pytest.raises(ValueError, match=r"'exact_length' must have integer-like values."):
+    match = 'exact_length must be an integer or a sequence of integers'
+    with pytest.raises(TypeError, match=match):
         check_length((1,), exact_length=(1, 2.4), name='_input')
 
 
@@ -2266,7 +2270,7 @@ def test_check_shape_rejects_an_invalid_shape(shape, error_type, match):
 
 
 def test_check_ndim_rejects_a_non_integer_ndim():
-    with pytest.raises(TypeError, match='must be a subtype of'):
+    with pytest.raises(TypeError, match='ndim must be an integer or a sequence of integers'):
         check_ndim([[1]], 1.5)
 
 
@@ -2346,8 +2350,10 @@ def test_check_length_allow_scalar_counts_a_scalar_as_length_one(scalar):
 
 
 def test_check_length_rejects_a_scalar_without_allow_scalar():
-    with pytest.raises(TypeError, match='has no len'):
+    with pytest.raises(TypeError, match=r"Array must have a length. Got <class 'int'> instead."):
         check_length(1)
+    with pytest.raises(TypeError, match='Array must have a length'):
+        check_length(np.array(1), exact_length=1)
 
 
 def test_check_length_must_be_1d_accepts_any_1d_length():
@@ -3136,6 +3142,42 @@ def test_copy_does_not_copy_a_new_array_again(value, monkeypatch):
     assert _CountingArray.copies == 0
 
 
+@pytest.mark.filterwarnings('ignore:the matrix subclass:PendingDeprecationWarning')
+def test_matrix_that_cannot_be_reshaped_raises():
+    matrix = np.matrix([[1.0, 2.0], [3.0, 4.0]])
+    for reshape_to in (-1, 4, (4,), (2, 1, 2)):
+        match = re.escape(
+            f"Array of type <class 'numpy.matrix'> cannot be reshaped to shape {reshape_to}."
+        )
+        with pytest.raises(ValueError, match=match):
+            validate_array(matrix, reshape_to=reshape_to)
+    assert validate_array(matrix, reshape_to=(1, 4)).shape == (1, 4)
+    assert validate_array(matrix, reshape_to=(-1, 2)) is matrix
+    assert validate_array(matrix, reshape_to=-1, as_any=False).shape == (4,)
+
+
+@pytest.mark.filterwarnings('ignore:the matrix subclass:PendingDeprecationWarning')
+def test_matrix_that_cannot_be_broadcast_raises():
+    matrix = np.matrix([[1.0, 2.0]])
+    match = re.escape(
+        "Array of type <class 'numpy.matrix'> cannot be broadcast to shape (2, 2, 2)."
+    )
+    with pytest.raises(ValueError, match=match):
+        validate_array(matrix, broadcast_to=(2, 2, 2))
+    assert validate_array(matrix, broadcast_to=(3, 2)).shape == (3, 2)
+    with pytest.raises(ValueError, match=r'could not be broadcast|broadcast'):
+        validate_array(matrix, broadcast_to=(3, 5))
+    assert validate_array(matrix, broadcast_to=(2, 1, 2), as_any=False).shape == (2, 1, 2)
+
+
+@pytest.mark.filterwarnings('ignore:the matrix subclass:PendingDeprecationWarning')
+@pytest.mark.parametrize('function', [validate_arrayN, validate_array3, validate_arrayN_unsigned])
+def test_one_dimensional_functions_reject_a_matrix(function):
+    with pytest.raises(ValueError, match=r"of type <class 'numpy.matrix'> cannot be reshaped"):
+        function(np.matrix([[1.0, 2.0, 3.0]]))
+    assert function(np.matrix([[1.0, 2.0, 3.0]]), as_any=False).shape == (3,)
+
+
 @pytest.mark.parametrize(
     'make', [lambda: (i for i in range(3)), lambda: iter([0, 1, 2]), lambda: map(int, '012')]
 )
@@ -3178,3 +3220,126 @@ def test_check_shape_rejects_input_that_is_not_an_array(value):
 def test_check_shape_keeps_accepting_scalars():
     for value in (1, 1.5, True, 1j, 'abc', np.float64(1), np.array(1)):
         assert check_shape(value, ()) is value
+
+
+A23 = np.arange(6).reshape(2, 3)
+
+# Each option that names sizes, with values equal to the plain integers of the first one
+SIZE_OPTIONS = {
+    'reshape_to': [(3, 2), [3, 2], np.array([3, 2]), (np.int64(3), 2), (np.uint8(3), np.int32(2))],
+    'broadcast_to': [(4, 2, 3), [4, 2, 3], np.array([4, 2, 3]), (np.int64(4), 2, np.intp(3))],
+    'must_have_shape': [(2, 3), np.array([2, 3]), (np.int64(2), 3), [(2, 3)], [np.array([2, 3])]],
+    'must_have_ndim': [2, np.int64(2), np.array(2), [2], (1, 2), np.array([1, 2]), range(3)],
+    'must_have_length': [2, np.int64(2), np.array(2), [2], (1, 2), np.array([2, 5]), range(3)],
+    'must_have_min_length': [2, np.int64(2), np.uint8(1), np.array(2), 0],
+    'must_have_max_length': [2, np.int64(2), np.uint8(5), np.array(2)],
+}
+
+
+@pytest.mark.parametrize(
+    ('option', 'value'),
+    [(option, value) for option, values in SIZE_OPTIONS.items() for value in values],
+    ids=repr,
+)
+def test_size_options_accept_numpy_integers(option, value):
+    expected = validate_array(A23, **{option: SIZE_OPTIONS[option][0]})
+    actual = validate_array(A23, **{option: value})
+    assert actual.shape == expected.shape
+    assert np.array_equal(actual, expected)
+
+
+@pytest.mark.parametrize('value', [6, np.int64(6), np.array(6), (6,), [6], np.array([6]), -1])
+def test_reshape_to_accepts_a_numpy_integer_for_one_dimension(value):
+    assert validate_array(A23, reshape_to=value).shape == (6,)
+    flat = np.arange(6)
+    assert validate_array(flat, reshape_to=value) is flat
+
+
+@pytest.mark.parametrize('option', SIZE_OPTIONS)
+@pytest.mark.parametrize(
+    'value', [True, False, np.True_, 2.0, 2.5, np.float64(2), 2 + 0j, '2', b'2'], ids=repr
+)
+def test_size_options_reject_other_types(option, value):
+    with pytest.raises(TypeError, match=f'{option} must be an integer'):
+        validate_array(A23, **{option: value})
+
+
+@pytest.mark.parametrize('option', [o for o in SIZE_OPTIONS if 'length' not in o[10:]])
+@pytest.mark.parametrize(
+    'value',
+    [(True, 3), (2.0, 3), ('2', 3), (2 + 0j, 3), np.array([2.0, 3.0]), np.array([True]), [[2, 3]]],
+    ids=repr,
+)
+def test_size_options_reject_sequences_of_other_types(option, value):
+    if option == 'must_have_shape' and isinstance(value, list):
+        value = [tuple(value)]
+    with pytest.raises(TypeError, match=r'must be an integer|must be an instance of'):
+        validate_array(A23, **{option: value})
+
+
+@pytest.mark.parametrize('option', ['must_have_min_length', 'must_have_max_length'])
+@pytest.mark.parametrize('value', [[1], (1,), np.array([1]), np.array([1, 2])], ids=repr)
+def test_length_limits_reject_sequences(option, value):
+    with pytest.raises(TypeError, match=f'{option} must be an integer. Got .* instead.'):
+        validate_array(A23, **{option: value})
+
+
+@pytest.mark.parametrize(
+    'value', [-2, -5, (-2, 3), (2, -3), np.int64(-2), np.array([-2, 3])], ids=repr
+)
+def test_reshape_to_rejects_a_negative_size_other_than_the_wildcard(value):
+    match = 'reshape_to values must all be greater than or equal to -1.'
+    with pytest.raises(ValueError, match=match):
+        validate_array(A23, reshape_to=value)
+    with pytest.raises(ValueError, match=r'Shape values must all be greater than or equal to -1.'):
+        check_shape(A23, value)
+
+
+@pytest.mark.parametrize(
+    ('function', 'kwargs', 'parameter'),
+    [
+        (check_ndim, {'ndim': True}, 'ndim'),
+        (check_ndim, {'ndim': 2.0}, 'ndim'),
+        (check_ndim, {'ndim': [1.0, 2.5]}, 'ndim'),
+        (check_ndim, {'ndim': [[2]]}, 'ndim'),
+        (check_ndim, {'ndim': 2 + 0j}, 'ndim'),
+        (check_length, {'exact_length': '2'}, 'exact_length'),
+        (check_length, {'exact_length': 2.0}, 'exact_length'),
+        (check_length, {'exact_length': True}, 'exact_length'),
+        (check_length, {'exact_length': [[2]]}, 'exact_length'),
+        (check_length, {'min_length': 2.5}, 'min_length'),
+        (check_length, {'min_length': '1'}, 'min_length'),
+        (check_length, {'min_length': [1]}, 'min_length'),
+        (check_length, {'min_length': True}, 'min_length'),
+        (check_length, {'max_length': np.inf}, 'max_length'),
+        (check_length, {'max_length': 3.0}, 'max_length'),
+        (check_shape, {'shape': True}, 'Shape'),
+        (check_shape, {'shape': (True, 3)}, 'Shape'),
+        (check_shape, {'shape': (np.True_, 3)}, 'Shape'),
+    ],
+    ids=repr,
+)
+def test_checks_reject_sizes_of_other_types(function, kwargs, parameter):
+    with pytest.raises(TypeError, match=f'{parameter} must be an (integer|instance)'):
+        function(A23, **kwargs)
+
+
+def test_checks_accept_numpy_integer_sizes():
+    assert check_shape([1, 2], np.int64(2)) == [1, 2]
+    assert check_shape(A23, np.array([2, 3])) is A23
+    assert check_shape(A23, (np.int64(2), -1)) is A23
+    assert check_ndim(A23, np.int64(2)) is A23
+    assert check_ndim(A23, np.array([1, 2])) is A23
+    assert check_length(A23, np.int64(2)) is A23
+    assert check_length(A23, min_length=np.int64(1), max_length=np.uint8(2)) is A23
+    assert check_length(A23, min_length=np.array(2)) is A23
+    with pytest.raises(
+        ValueError, match=r'Array must have a length equal to any of: 3. Got length 2'
+    ):
+        check_length(A23, np.int64(3))
+    with pytest.raises(ValueError, match=r'Got 2, expected one of \[0, 1\]'):
+        check_ndim(A23, [0, 1])
+    with pytest.raises(ValueError, match='Got 2, expected 1'):
+        check_ndim(A23, np.int64(1))
+    with pytest.raises(ValueError, match='Array must have a minimum length of 3'):
+        check_length(A23, min_length=np.int64(3))

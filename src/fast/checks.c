@@ -267,7 +267,7 @@ static PyObject *fast_check_ndim(PyObject *const *args, Py_ssize_t nargs, PyObje
     if (array == FALLBACK) {
         return array;
     }
-    int ok = number_in(PyArray_NDIM((PyArrayObject *)array), a[1], 0);
+    int ok = number_in(PyArray_NDIM((PyArrayObject *)array), a[1]);
     Py_DECREF(array);
     if (ok != 1) {
         RETURN_FALLBACK;

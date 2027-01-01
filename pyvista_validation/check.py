@@ -892,6 +892,8 @@ def check_ndim(
     ------
     ValueError
         If the array does not have the required number of dimensions.
+    TypeError
+        If ``ndim`` is not an integer or a sequence of integers.
 
     See Also
     --------
@@ -913,12 +915,11 @@ def check_ndim(
     1
 
     """
-    ndim_ = np.atleast_1d(_cast_to_numpy(ndim))
+    allowed = ndim if type(ndim) is int else _sizes(ndim, 'ndim')
     array_ndim = _cast_to_numpy(array).ndim
-    if array_ndim not in ndim_:
-        check_ndim(ndim, [0, 1], name='ndim')
-        check_integer(ndim_, strict=True, name='ndim')
-        expected = f'{ndim}' if len(ndim_) == 1 else f'one of {ndim}'
+    if array_ndim != allowed if isinstance(allowed, int) else array_ndim not in allowed:
+        single = isinstance(allowed, int) or len(allowed) == 1
+        expected = f'{ndim}' if single else f'one of {ndim}'
         msg = (
             f'{name} has the incorrect number of dimensions. '
             f'Got {array_ndim}, expected {expected}.'
@@ -1458,6 +1459,8 @@ def check_length(
     ------
     ValueError
         If the array's length is outside the specified range.
+    TypeError
+        If the input has no length, or if a length is not an integer.
 
     See Also
     --------
@@ -1494,20 +1497,24 @@ def check_length(
                 sized = array.reshape(1)
     if must_be_1d:
         check_shape(cast('_ArrayLikeOrScalar', sized), shape=(-1))
-    array_len = len(cast('Sized', sized))
+    try:
+        array_len = len(cast('Sized', sized))
+    except TypeError:
+        msg = f'{name} must have a length. Got {type(sized)} instead.'
+        raise TypeError(msg) from None
     if exact_length is not None:
-        check_integer(exact_length, name="'exact_length'")
-        if array_len not in np.atleast_1d(_cast_to_numpy(exact_length)):
+        exact = exact_length if type(exact_length) is int else _sizes(exact_length, 'exact_length')
+        if array_len != exact if isinstance(exact, int) else array_len not in exact:
             msg = (
                 f'{name} must have a length equal to any of: {exact_length}. '
                 f'Got length {array_len} instead.'
             )
             raise ValueError(msg)
-    if min_length is not None:
-        check_finite(min_length, name='Min length')
-    if max_length is not None:
-        check_finite(max_length, name='Max length')
-    if min_length is not None and max_length is not None:
+    if min_length is not None and type(min_length) is not int:
+        min_length = _size(min_length, 'min_length')
+    if max_length is not None and type(max_length) is not int:
+        max_length = _size(max_length, 'max_length')
+    if min_length is not None and max_length is not None and min_length > max_length:
         check_sorted((min_length, max_length), name='Range')
     if min_length is not None and array_len < min_length:
         msg = f'{name} must have a minimum length of {min_length}. Got length {array_len} instead.'
@@ -1526,27 +1533,85 @@ def _validate_shape_value(shape: _ShapeLike | None) -> _Shape:
         #  Also, setting `None` as a shape is deprecated by NumPy.
         msg = '`None` is not a valid shape. Use `()` instead.'
         raise TypeError(msg)
-    if shape in [(), (-1,), (1,), (3,), (2,), (1, 3), (-1, 3)]:
+    if type(shape) is tuple and not shape:
         return shape
+    given: object = shape
+    try:
+        # A list is several shapes, not one
+        dims = None if isinstance(given, list) else _dims(given, 'Shape')
+    except TypeError:
+        dims = None
+    if dims is None:
+        check_instance(shape, (int, tuple), name='Shape')
+        if isinstance(shape, tuple):
+            check_iterable_items(shape, int, name='Shape')
+        msg = (
+            f'Shape must be an integer or a tuple of integers. Got {reprlib.repr(shape)} instead.'
+        )
+        raise TypeError(msg)
+    return (dims,) if isinstance(dims, int) else dims
 
-    def _is_valid_dim(d: object) -> bool:
-        return isinstance(d, int) and d >= -1
 
-    if _is_valid_dim(shape):
-        return (cast('int', shape),)
-    if isinstance(shape, tuple) and all(map(_is_valid_dim, shape)):
-        return shape
+def _whole(value: object, /) -> int | None:
+    """Return a Python or NumPy integer as an ``int``, or None for anything else."""
+    if type(value) is int:
+        return value
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+        return None
+    return int(value)
 
-    # Input is not valid at this point. Use checks to raise an
-    # appropriate error
-    check_instance(shape, (int, tuple), name='Shape')
-    if isinstance(shape, int):
-        shape = (shape,)
-    else:
-        check_iterable_items(shape, int, name='Shape')
-    check_greater_than(shape, -1, name='Shape', strict=False)
-    msg = 'This line should not be reachable.'  # pragma: no cover
-    raise RuntimeError(msg)  # pragma: no cover
+
+def _size(value: object, parameter: str, /) -> int:
+    """Return an option that is one integer as an ``int``, or raise a ``TypeError``."""
+    whole = _whole(value)
+    if (
+        whole is None
+        and isinstance(value, np.ndarray)
+        and value.dtype.kind in 'iu'
+        and not value.ndim
+    ):
+        whole = cast('int', value.item())
+    if whole is None:
+        msg = f'{parameter} must be an integer. Got {reprlib.repr(value)} instead.'
+        raise TypeError(msg)
+    return whole
+
+
+def _sizes(value: object, parameter: str, /) -> int | tuple[int, ...]:
+    """Return an option of one or more integers as an ``int`` or a tuple of them, or raise."""
+    whole = _whole(value)
+    if whole is not None:
+        return whole
+    if isinstance(value, np.ndarray):
+        if value.dtype.kind in 'iu' and value.ndim <= 1:
+            listed = cast('int | list[int]', value.tolist())
+            return tuple(listed) if isinstance(listed, list) else listed
+    elif isinstance(value, (tuple, list, range)):
+        items = tuple(_whole(item) for item in value)
+        if None not in items:
+            return cast('tuple[int, ...]', items)
+    msg = (
+        f'{parameter} must be an integer or a sequence of integers. '
+        f'Got {reprlib.repr(value)} instead.'
+    )
+    raise TypeError(msg)
+
+
+def _dims(value: object, parameter: str, /) -> int | tuple[int, ...]:
+    """Return a shape option as an ``int`` or a tuple of them, each -1 or more, or raise."""
+    if type(value) is tuple:
+        for dim in value:
+            if type(dim) is not int or dim < -1:
+                break
+        else:
+            return cast('tuple[int, ...]', value)
+    elif type(value) is int and value >= -1:
+        return value
+    dims = _sizes(value, parameter)
+    if (dims if isinstance(dims, int) else min(dims, default=0)) < -1:
+        msg = f'{parameter} values must all be greater than or equal to -1.'
+        raise ValueError(msg)
+    return dims
 
 
 def _union_members(classinfo: _ClassInfo, /) -> tuple[type[object], ...]:
