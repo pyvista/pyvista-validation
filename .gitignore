@@ -8,6 +8,7 @@ dist/
 doc/_autosummary/
 doc/_build/
 typing-coverage/
+c-coverage.xml
 .mypy_cache/
 *.egg-info/
 __pycache__/

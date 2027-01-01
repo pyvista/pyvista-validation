@@ -63,14 +63,14 @@ static PyObject *small_array(const small *s)
     int narrow = s->integer && default_int_is_narrow;
     for (npy_intp k = 0; narrow && k < n; k++) {
         /* NumPy widens the array for an int beyond the default integer */
-        if (s->i[k] < NPY_MIN_INT32 || s->i[k] > NPY_MAX_INT32) {
-            return NULL;
+        if (s->i[k] < NPY_MIN_INT32 || s->i[k] > NPY_MAX_INT32) { /* GCOV_EXCL_LINE */
+            return NULL; /* GCOV_EXCL_LINE */
         }
     }
     PyObject *array = PyArray_SimpleNew(s->ndim, &n, s->integer ? default_int : NPY_DOUBLE);
     if (array == NULL) {
-        PyErr_Clear();
-        return NULL;
+        PyErr_Clear(); /* GCOV_EXCL_LINE */
+        return NULL; /* GCOV_EXCL_LINE */
     }
     void *data = PyArray_DATA((PyArrayObject *)array);
     if (!s->integer) {
@@ -80,8 +80,8 @@ static PyObject *small_array(const small *s)
         memcpy(data, s->i, (size_t)n * sizeof(npy_int64));
     }
     else {
-        for (npy_intp k = 0; k < n; k++) {
-            ((npy_int32 *)data)[k] = (npy_int32)s->i[k];
+        for (npy_intp k = 0; k < n; k++) { /* GCOV_EXCL_LINE */
+            ((npy_int32 *)data)[k] = (npy_int32)s->i[k]; /* GCOV_EXCL_LINE */
         }
     }
     return array;
@@ -118,8 +118,8 @@ static PyObject *flat_array(PyObject *obj)
     }
     PyObject *array = PyArray_SimpleNew(1, &n, integer ? default_int : NPY_DOUBLE);
     if (array == NULL) {
-        PyErr_Clear();
-        return NULL;
+        PyErr_Clear(); /* GCOV_EXCL_LINE */
+        return NULL; /* GCOV_EXCL_LINE */
     }
     void *data = PyArray_DATA((PyArrayObject *)array);
     for (npy_intp k = 0; k < n; k++) {
@@ -140,7 +140,7 @@ static PyObject *flat_array(PyObject *obj)
             ((npy_double *)data)[k] = (npy_double)value;
         }
         else if (default_int_is_narrow) {
-            ((npy_int32 *)data)[k] = (npy_int32)value;
+            ((npy_int32 *)data)[k] = (npy_int32)value; /* GCOV_EXCL_LINE */
         }
         else {
             ((npy_int64 *)data)[k] = value;
@@ -241,8 +241,8 @@ static PyObject *small_cast(PyArrayObject *array, const out_dtype *dtype)
     Py_INCREF((PyObject *)dtype->descr);
     PyObject *fresh = PyArray_NewFromDescr(&PyArray_Type, dtype->descr, ndim, &n, NULL, NULL, 0, NULL);
     if (fresh == NULL) {
-        PyErr_Clear();
-        return NULL;
+        PyErr_Clear(); /* GCOV_EXCL_LINE */
+        return NULL; /* GCOV_EXCL_LINE */
     }
     const char *p = PyArray_BYTES(array);
     void *data = PyArray_DATA((PyArrayObject *)fresh);
@@ -284,7 +284,7 @@ static PyObject *small_core(PyObject *const *a, small *s, values_spec *spec, int
     if (GIVEN(a[A_DTYPE])) {
         /* The dtype of the array NumPy makes, which holds wide ints where the default is narrow */
         if (s->integer && default_int_is_narrow) {
-            return NULL;
+            return NULL; /* GCOV_EXCL_LINE */
         }
         PyArray_Descr *descr = PyArray_DescrFromType(s->integer ? default_int : NPY_DOUBLE);
         int match = subdtype_ok(descr, a[A_DTYPE]);
@@ -381,7 +381,7 @@ static PyObject *small_core(PyObject *const *a, small *s, values_spec *spec, int
     for (npy_intp k = 0; out != NULL && k < s->n; k++) {
         PyObject *item = integer ? PyLong_FromLongLong(s->i[k]) : PyFloat_FromDouble(s->d[k]);
         if (item == NULL) {
-            Py_CLEAR(out);
+            Py_CLEAR(out); /* GCOV_EXCL_LINE */
         }
         else if (as_tuple) {
             PyTuple_SetItem(out, k, item);
@@ -676,11 +676,11 @@ static int build_specs(void)
     THREE_BY_THREE = Py_BuildValue("(ii)", 3, 3);
     TRANSFORM_SHAPES = Py_BuildValue("[(ii)(ii)]", 3, 3, 4, 4);
     if (THREE_BY_THREE == NULL || TRANSFORM_SHAPES == NULL) {
-        return -1;
+        return -1; /* GCOV_EXCL_LINE */
     }
     for (int i = 0; i < 4; i++) {
         if (spec.three_shapes[i] == NULL) {
-            return -1;
+            return -1; /* GCOV_EXCL_LINE */
         }
     }
     return spec.scalar_shapes && spec.scalar && spec.two && spec.nx3_shapes && spec.nx3 &&
@@ -854,7 +854,7 @@ static PyObject *fast_validate_arrayN_unsigned(PyObject *const *args, Py_ssize_t
         }
         range = Py_BuildValue("[iN]", 0, limit);
         if (range == NULL) {
-            return NULL;
+            return NULL; /* GCOV_EXCL_LINE */
         }
     }
     a[A_RANGE] = range;
@@ -955,13 +955,13 @@ static PyObject *lazy_class(const char *name)
     if (lazy_module == NULL) {
         lazy_module = PyImport_ImportModule("pyvista_validation._lazy_import");
         if (lazy_module == NULL) {
-            PyErr_Clear();
-            return NULL;
+            PyErr_Clear(); /* GCOV_EXCL_LINE */
+            return NULL; /* GCOV_EXCL_LINE */
         }
     }
     PyObject *namespace = PyModule_GetDict(lazy_module);
     if (namespace == NULL) {
-        return NULL;
+        return NULL; /* GCOV_EXCL_LINE */
     }
     PyObject *cls = PyDict_GetItemString(namespace, name);
     return cls == NULL ? NULL : Py_NewRef(cls);
@@ -1006,8 +1006,8 @@ static PyObject *vtk_matrix(PyObject *matrix, int size, int must_be_finite)
     npy_intp dims[2] = {size, size};
     PyObject *array = PyArray_SimpleNew(2, dims, NPY_DOUBLE);
     if (array == NULL) {
-        Py_DECREF(data);
-        return NULL;
+        Py_DECREF(data); /* GCOV_EXCL_LINE */
+        return NULL; /* GCOV_EXCL_LINE */
     }
     double *values = (double *)PyArray_DATA((PyArrayObject *)array);
     int finite = 1;
@@ -1074,7 +1074,7 @@ static PyObject *pad_to_4x4(PyObject *matrix)
     npy_intp dims[2] = {4, 4};
     PyObject *padded = PyArray_Zeros(2, dims, descr, 0);
     if (padded == NULL) {
-        return NULL;
+        return NULL; /* GCOV_EXCL_LINE */
     }
     int type = PyArray_TYPE((PyArrayObject *)matrix);
     if ((type == NPY_DOUBLE || type == NPY_FLOAT) && PyArray_ISCARRAY_RO((PyArrayObject *)matrix)) {
@@ -1101,9 +1101,9 @@ static PyObject *pad_to_4x4(PyObject *matrix)
     Py_XDECREF(key);
     Py_XDECREF(corner);
     if (view == NULL || PyArray_CopyInto((PyArrayObject *)view, (PyArrayObject *)matrix) < 0) {
-        Py_XDECREF(view);
-        Py_DECREF(padded);
-        return NULL;
+        Py_XDECREF(view); /* GCOV_EXCL_LINE */
+        Py_DECREF(padded); /* GCOV_EXCL_LINE */
+        return NULL; /* GCOV_EXCL_LINE */
     }
     Py_DECREF(view);
     PyObject *one = PyLong_FromLong(1);
@@ -1112,8 +1112,8 @@ static PyObject *pad_to_4x4(PyObject *matrix)
     Py_XDECREF(one);
     Py_XDECREF(last);
     if (failed) {
-        Py_DECREF(padded);
-        return NULL;
+        Py_DECREF(padded); /* GCOV_EXCL_LINE */
+        return NULL; /* GCOV_EXCL_LINE */
     }
     return padded;
 }
@@ -1275,8 +1275,8 @@ static int read_doubles(PyObject *array, double *out, int count)
     PyObject *doubles = PyArray_FromArray((PyArrayObject *)array, PyArray_DescrFromType(NPY_DOUBLE),
                                           NPY_ARRAY_CARRAY_RO | NPY_ARRAY_FORCECAST);
     if (doubles == NULL) {
-        PyErr_Clear();
-        return 0;
+        PyErr_Clear(); /* GCOV_EXCL_LINE */
+        return 0; /* GCOV_EXCL_LINE */
     }
     int ok = PyArray_SIZE((PyArrayObject *)doubles) == count;
     if (ok) {
@@ -1474,8 +1474,8 @@ static PyObject *fast_validate_rotation(PyObject *const *args, Py_ssize_t nargs,
     }
     double m[9];
     if (!read_doubles(matrix, m, 9)) {
-        Py_DECREF(matrix);
-        RETURN_FALLBACK;
+        Py_DECREF(matrix); /* GCOV_EXCL_LINE */
+        RETURN_FALLBACK; /* GCOV_EXCL_LINE */
     }
     /* The Frobenius norm of M Mᵀ - I */
     double sum = 0;

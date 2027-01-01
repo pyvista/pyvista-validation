@@ -48,13 +48,13 @@ static int intern(params *spec)
 {
     spec->interned = calloc((size_t)spec->count, sizeof(PyObject *));
     if (spec->interned == NULL) {
-        PyErr_NoMemory();
-        return -1;
+        PyErr_NoMemory(); /* GCOV_EXCL_LINE */
+        return -1; /* GCOV_EXCL_LINE */
     }
     for (int i = 0; i < spec->count; i++) {
         spec->interned[i] = PyUnicode_InternFromString(spec->names[i]);
         if (spec->interned[i] == NULL) {
-            return -1;
+            return -1; /* GCOV_EXCL_LINE */
         }
     }
     return 0;
@@ -81,7 +81,7 @@ static PyObject *call(PyObject *callable, PyObject *const *args, Py_ssize_t narg
 {
     PyObject *tuple = PyTuple_New(nargs);
     if (tuple == NULL) {
-        return NULL;
+        return NULL; /* GCOV_EXCL_LINE */
     }
     for (Py_ssize_t i = 0; i < nargs; i++) {
         PyTuple_SetItem(tuple, i, Py_NewRef(args[i]));
@@ -91,14 +91,14 @@ static PyObject *call(PyObject *callable, PyObject *const *args, Py_ssize_t narg
         dict = PyDict_New();
         if (dict == NULL) {
             Py_DECREF(tuple);
-            return NULL;
+            return NULL; /* GCOV_EXCL_LINE */
         }
         Py_ssize_t nkw = PyTuple_Size(kwnames);
         for (Py_ssize_t k = 0; k < nkw; k++) {
             if (PyDict_SetItem(dict, PyTuple_GetItem(kwnames, k), args[nargs + k]) < 0) {
                 Py_DECREF(tuple);
                 Py_DECREF(dict);
-                return NULL;
+                return NULL; /* GCOV_EXCL_LINE */
             }
         }
     }
@@ -259,11 +259,11 @@ static PyObject *fast_wrap(PyObject *module, PyObject *const *args, Py_ssize_t n
     PyObject *holder = PyModule_Create(&context_def);
     if (text == NULL || copied_name == NULL || def == NULL || holder == NULL) {
         Py_DECREF(doc);
-        Py_XDECREF(holder);
-        free(text);
-        free(copied_name);
-        free(def);
-        return PyErr_Occurred() ? NULL : PyErr_NoMemory();
+        Py_XDECREF(holder); /* GCOV_EXCL_LINE */
+        free(text); /* GCOV_EXCL_LINE */
+        free(copied_name); /* GCOV_EXCL_LINE */
+        free(def); /* GCOV_EXCL_LINE */
+        return PyErr_Occurred() ? NULL : PyErr_NoMemory(); /* GCOV_EXCL_LINE */
     }
     snprintf(text, size, "%s%s\n--\n\n%s", name, signature, docstring);
     Py_DECREF(doc);
@@ -296,7 +296,7 @@ static PyObject *import_attribute(const char *module, const char *attribute)
 {
     PyObject *mod = PyImport_ImportModule(module);
     if (mod == NULL) {
-        return NULL;
+        return NULL; /* GCOV_EXCL_LINE */
     }
     PyObject *value = PyObject_GetAttrString(mod, attribute);
     Py_DECREF(mod);
@@ -318,7 +318,7 @@ PyMODINIT_FUNC PyInit__fast(void)
     import_array();
     FALLBACK = PyObject_CallNoArgs((PyObject *)&PyBaseObject_Type);
     if (FALLBACK == NULL) {
-        return NULL;
+        return NULL; /* GCOV_EXCL_LINE */
     }
     cache.numbers_Number = import_attribute("numbers", "Number");
     cache.abc_Sequence = import_attribute("collections.abc", "Sequence");
@@ -327,15 +327,15 @@ PyMODINIT_FUNC PyInit__fast(void)
     cache.np_generic = import_attribute("numpy", "generic");
     if (cache.numbers_Number == NULL || cache.abc_Sequence == NULL || cache.abc_Iterable == NULL ||
         cache.np_broadcast_to == NULL || cache.np_generic == NULL) {
-        return NULL;
+        return NULL; /* GCOV_EXCL_LINE */
     }
     if (build_specs() < 0 || build_int_range() < 0 || find_default_int() < 0 ||
         find_int_descr() < 0) {
-        return NULL;
+        return NULL; /* GCOV_EXCL_LINE */
     }
     for (size_t i = 0; i < sizeof(ALL_PARAMS) / sizeof(ALL_PARAMS[0]); i++) {
         if (intern(ALL_PARAMS[i]) < 0) {
-            return NULL;
+            return NULL; /* GCOV_EXCL_LINE */
         }
     }
     return PyModule_Create(&moduledef);
