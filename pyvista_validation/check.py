@@ -1344,7 +1344,7 @@ def check_iterable_items(
 
     """
     items = check_iterable(iterable_obj, name=name)
-    if isinstance(items, Iterator):
+    if type(items) is not list and type(items) is not tuple and isinstance(items, Iterator):
         raise _iterator_error(items, name)
     for item in items:
         check_instance(item, item_type, allow_subclass=allow_subclass, name=f'All items of {name}')
@@ -1393,7 +1393,11 @@ def check_contains(
     'A'
 
     """
-    if isinstance(container, Iterator):
+    if (
+        type(container) is not list
+        and type(container) is not tuple
+        and isinstance(container, Iterator)
+    ):
         raise _iterator_error(container, 'Container')
     if must_contain not in container:
         qualifier = 'one of' if isinstance(container, (list, tuple)) else 'in'
@@ -1500,6 +1504,9 @@ def check_length(
     try:
         array_len = len(cast('Sized', sized))
     except TypeError:
+        # An error from the input's own ``__len__`` is its own to report
+        if hasattr(type(sized), '__len__') and not isinstance(sized, np.ndarray):
+            raise
         msg = f'{name} must have a length. Got {type(sized)} instead.'
         raise TypeError(msg) from None
     if exact_length is not None:
@@ -1556,7 +1563,8 @@ def _whole(value: object, /) -> int | None:
     """Return a Python or NumPy integer as an ``int``, or None for anything else."""
     if type(value) is int:
         return value
-    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+    # A timedelta64 is a NumPy integer by class only
+    if isinstance(value, (bool, np.timedelta64)) or not isinstance(value, (int, np.integer)):
         return None
     return int(value)
 

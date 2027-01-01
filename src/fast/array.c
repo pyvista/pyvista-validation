@@ -62,10 +62,11 @@ static int is_real_type(int typenum)
     return PyTypeNum_ISINTEGER(typenum) || PyTypeNum_ISFLOAT(typenum);
 }
 
-/* A Python or NumPy integer as a double; 0 for anything else, a boolean included. */
+/* A Python or NumPy integer as a double; 0 for anything else, a boolean or timedelta included. */
 static int integer_as_double(PyObject *obj, double *value)
 {
-    if (PyBool_Check(obj) || !(PyLong_Check(obj) || PyArray_IsScalar(obj, Integer))) {
+    if (PyBool_Check(obj) || PyArray_IsScalar(obj, Timedelta) ||
+        !(PyLong_Check(obj) || PyArray_IsScalar(obj, Integer))) {
         return 0;
     }
     *value = PyFloat_AsDouble(obj);
@@ -221,7 +222,7 @@ static int equals_int(npy_intp value, PyObject *spec)
  * array. 1, 0, or -1 to fall back. */
 static int number_in(npy_intp value, PyObject *spec)
 {
-    if (PyLong_CheckExact(spec) || PyLong_Check(spec)) {
+    if (PyLong_Check(spec)) {
         return equals_int(value, spec);
     }
     if (PyList_Check(spec) || PyTuple_Check(spec)) {

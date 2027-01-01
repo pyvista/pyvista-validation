@@ -909,6 +909,7 @@ def test_integer_dtype_out_agrees(dtype_out, output, must_be_integer, pure):
 
 SIZE_VALUES = [
     3, 0, 1, 2, 6, -1, -2, np.int64(3), np.int64(-2), np.uint8(6), True, False, np.True_, 2.0, 2.5,
+    np.timedelta64(3, 's'),
     np.float64(3.0), 2 + 0j, '2', None, [3], (3,), (2, 3), (3, 2), (-1,), (-1, 3), (1, 3), (), [],
     (-2, 3), (True, 3), (2.0, 3), (np.int64(2), 3), ('2', 3), [1, 3, 6], [1, 2.0], [True, 2],
     [[2]],

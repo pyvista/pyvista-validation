@@ -2357,6 +2357,18 @@ def test_check_length_rejects_a_scalar_without_allow_scalar():
         check_length(np.array(1), exact_length=1)
 
 
+def test_check_length_keeps_an_error_of_the_length_itself():
+    class Broken:
+        """An object whose length raises."""
+
+        def __len__(self):
+            msg = 'the length is broken'
+            raise TypeError(msg)
+
+    with pytest.raises(TypeError, match='the length is broken'):
+        check_length(Broken(), exact_length=1)
+
+
 def test_check_length_must_be_1d_accepts_any_1d_length():
     check_length([1, 2, 3], must_be_1d=True)
 
@@ -3422,7 +3434,9 @@ def test_reshape_to_accepts_a_numpy_integer_for_one_dimension(value):
 
 @pytest.mark.parametrize('option', SIZE_OPTIONS)
 @pytest.mark.parametrize(
-    'value', [True, False, np.True_, 2.0, 2.5, np.float64(2), 2 + 0j, '2', b'2'], ids=repr
+    'value',
+    [True, False, np.True_, 2.0, 2.5, np.float64(2), 2 + 0j, '2', b'2', np.timedelta64(2, 's')],
+    ids=repr,
 )
 def test_size_options_reject_other_types(option, value):
     with pytest.raises(TypeError, match=f'{option} must be an integer'):
