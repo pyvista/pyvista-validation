@@ -902,3 +902,153 @@ def test_integer_dtype_out_agrees(dtype_out, output, must_be_integer, pure):
             pyvista_validation.validate_array, pure.validate_array, values,
             dtype_out=dtype_out, must_be_finite=False, must_be_integer=must_be_integer, **output,
         )  # fmt: skip
+
+
+# The paths that skip redundant work must return what the Python functions return: the same
+# value, type, dtype, memory layout and relation to the input, or the same error and warnings.
+
+
+def detail(result, value):
+    """Return the layout of a result and how it relates to the input."""
+    if not isinstance(result, np.ndarray):
+        return type(result), result is value
+    shares = isinstance(value, np.ndarray) and bool(np.shares_memory(result, value))
+    flags = result.flags
+    return (
+        type(result), result.dtype.str, result.shape, result.strides, flags.c_contiguous,
+        flags.f_contiguous, flags.writeable, flags.owndata, flags.aligned, result is value, shares,
+    )  # fmt: skip
+
+
+def assert_identical(fast, slow, value, *args, **kwargs):
+    """Assert that the accelerated and the pure call agree, layout and warnings included."""
+    expected = outcome(slow, value, *args, **kwargs)
+    actual = outcome(fast, value, *args, **kwargs)
+    compare(actual, expected)
+    assert actual[-1] == expected[-1], (value, kwargs)
+    if expected[0] == 'returned':
+        assert detail(actual[1], value) == detail(expected[1], value), (value, kwargs)
+
+
+def unaligned(values, dtype):
+    """Return a contiguous array that starts one byte off its alignment."""
+    dtype = np.dtype(dtype)
+    buffer = bytearray(dtype.itemsize * len(values) + 1)
+    array = np.ndarray(len(values), dtype, buffer=buffer, offset=1)
+    array[:] = values
+    return array
+
+
+def packed(values, dtype):
+    """Return an unaligned array whose stride is not a multiple of its item size."""
+    record = np.zeros(len(values), dtype=[('pad', 'u1'), ('value', dtype)])
+    record['value'] = values
+    return record['value']
+
+
+def read_only(array):
+    """Return a copy of the array that cannot be written."""
+    array = array.copy()
+    array.flags.writeable = False
+    return array
+
+
+RANGES = [
+    [0.0, 100.0], [0, 100], [1, 50], [1.0, 50.0], [1, 50.0], [0.0, np.inf], [-np.inf, 100.0],
+    [-np.inf, np.inf], [0, 2**63 - 1], [0, 2**64 - 1], [-(2**63), 0], [0.5, 50.5], [0, 255],
+    [2, 49], [-1e300, 1e300], [0, 1e300], [np.nan, 1], [0, np.nan],
+]  # fmt: skip
+BAD_VALUES = [None, np.nan, np.inf, -np.inf, -1, 0.5, 101, 0, 256]
+
+
+VALUE_DTYPES = ['f8', 'f4', 'f2', 'i8', 'i4', 'i1', 'u8', 'u2', 'u1', '?', '>f8', '>i4', 'g']
+
+
+@pytest.mark.parametrize('dtype', VALUE_DTYPES)
+@pytest.mark.parametrize('bad', BAD_VALUES, ids=repr)
+def test_range_with_other_value_checks_agrees(dtype, bad, pure):
+    rng = random.Random(f'{dtype}{bad}')
+    for size in (3, 5000, 9000):
+        array = (np.arange(size) % 50 + 1).astype(dtype)
+        if bad is not None:
+            try:
+                array[rng.choice([0, size // 2, size - 1])] = bad
+            except (ValueError, OverflowError, DeprecationWarning):
+                continue
+        for bounds in RANGES:
+            lower, upper = rng.random() < 0.5, rng.random() < 0.5
+            checks = {
+                'must_be_finite': rng.random() < 0.7,
+                'must_be_nonnegative': rng.random() < 0.3,
+                'must_be_integer': rng.random() < 0.3,
+            }
+            assert_identical(
+                pyvista_validation.validate_array, pure.validate_array, array,
+                must_be_in_range=bounds, strict_lower_bound=lower, strict_upper_bound=upper,
+                **checks,
+            )  # fmt: skip
+            assert_identical(
+                pyvista_validation.check_range, pure.check_range, array, bounds,
+                strict_lower=lower, strict_upper=upper,
+            )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    'dtype', ['i1', 'i2', 'i4', 'i8', 'u1', 'u2', 'u4', 'u8', '?', '>i2', '>i8', '>u4', 'q', 'Q']
+)
+def test_integer_array_value_checks_agree(dtype, pure):
+    for values in ([1, 2, 3], [0, 0, 0], [-1, 2, 3], [100] * 5000, list(range(-3, 70000))):
+        with np.errstate(all='ignore'):
+            whole = np.array(values).astype(dtype)
+        views = (whole[::-1], whole[::2], whole.reshape(1, -1), np.array(whole[0]), whole[:0])
+        for array in (whole, *views):
+            for name in ('check_finite', 'check_integer', 'check_nonnegative'):
+                assert_identical(getattr(pyvista_validation, name), getattr(pure, name), array)
+            for checks in (
+                {'must_be_finite': True}, {'must_be_integer': True}, {'must_be_nonnegative': True},
+                {'must_be_finite': True, 'must_be_integer': True, 'must_be_nonnegative': True},
+            ):  # fmt: skip
+                assert_identical(
+                    pyvista_validation.validate_array, pure.validate_array, array,
+                    must_be_real=False, **checks,
+                )  # fmt: skip
+
+
+STRIDED_CHECKS = [
+    {'must_be_finite': True}, {'must_be_nonnegative': True}, {'must_be_integer': True},
+    {'must_be_in_range': [0, 100]}, {'must_be_finite': True, 'must_be_in_range': [1.0, 50.0]},
+    {'must_be_finite': True, 'dtype_out': int}, {'must_be_integer': True, 'dtype_out': np.uint8},
+]  # fmt: skip
+
+
+def strided_views(array):
+    """Return the views of an array that are neither contiguous nor simply strided."""
+    views = [array[::-1], array[::2], array[..., ::-1], array.T, array.T[::2], array[1::3]]
+    if array.ndim > 1:
+        views += [array[:, :1], array[:, ::2], array.swapaxes(0, -1)[::2], array[::-1, ::-1]]
+    else:
+        views += [np.broadcast_to(array[:1], (4100,)), packed(array[:4200].tolist(), array.dtype)]
+    return views
+
+
+@pytest.mark.parametrize('dtype', ['f8', 'f4', 'f2', 'i8', 'i2', 'u8', 'u1', '?', '>f8', 'g'])
+@pytest.mark.parametrize(
+    'shape', [(9000, 3), (3, 9000), (70, 61, 2), (5000,), (70000,), (4097, 1), (2, 3, 4, 50)]
+)
+def test_value_checks_agree_on_strided_arrays(dtype, shape, pure):
+    rng = random.Random(f'{dtype}{shape}')
+    for bad in BAD_VALUES:
+        array = (np.arange(int(np.prod(shape))) % 50 + 1).reshape(shape).astype(dtype)
+        if bad is not None:
+            try:
+                array[tuple(rng.randrange(n) for n in shape)] = bad
+            except (ValueError, OverflowError, DeprecationWarning):
+                continue
+        for view in strided_views(array):
+            kwargs = rng.choice(STRIDED_CHECKS)
+            assert_identical(
+                pyvista_validation.validate_array, pure.validate_array, view, **kwargs
+            )
+            name = rng.choice(['check_finite', 'check_nonnegative', 'check_integer'])
+            assert_identical(getattr(pyvista_validation, name), getattr(pure, name), view)
+            assert_identical(pyvista_validation.check_range, pure.check_range, view, [1, 50])

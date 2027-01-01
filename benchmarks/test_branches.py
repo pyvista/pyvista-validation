@@ -191,6 +191,7 @@ LARGE_CHECKS: dict[str, dict[str, object]] = {
     'must_be_sorted': {'must_be_sorted': True},
     'must_be_unique': {'must_be_unique': True},
     'must_be_in_range': {'must_be_in_range': [0, N]},
+    'must_be_finite must_be_in_range': {'must_be_finite': True, 'must_be_in_range': [0, N]},
     'dtype_out float32': {'dtype_out': np.float32},
     'copy': {'copy': True},
     'to_list': {'to_list': True},
@@ -199,6 +200,14 @@ LARGE_CHECKS: dict[str, dict[str, object]] = {
 for option, kwargs in LARGE_CHECKS.items():
     passes(f'validate_array {option}: 1e5 float64 array', pv.validate_array, LARGE, **kwargs)
     passes(f'validate_array {option}: 1e5 int64 array', pv.validate_array, LARGE_INT, **kwargs)
+for option in ('must_be_finite', 'must_be_in_range', 'must_be_finite must_be_in_range'):
+    passes(
+        f'validate_array {option}: strided 2-d array',
+        pv.validate_array,
+        POINTS[::2],
+        **LARGE_CHECKS[option],
+    )
+
 
 # Each check of validate_array, on input that fails it.
 VIOLATIONS: dict[str, tuple[object, dict[str, object]]] = {
@@ -603,6 +612,13 @@ passes('validate_arrayNx3: float64 array', pv.validate_arrayNx3, ARRAY)
 passes('validate_arrayNx3: 2-d array', pv.validate_arrayNx3, MATRIX)
 passes('validate_arrayNx3: 1e5x3 float64 array', pv.validate_arrayNx3, POINTS)
 passes('validate_arrayNx3 reshape False: 2-d array', pv.validate_arrayNx3, MATRIX, reshape=False)
+passes(
+    'validate_arrayNx3 must_be_finite must_be_in_range: 1e5x3 float64 array',
+    pv.validate_arrayNx3,
+    POINTS,
+    must_be_finite=True,
+    must_be_in_range=[0, 1],
+)
 passes(
     'validate_arrayNx3 must_be_finite: 1e5x3 float64 array',
     pv.validate_arrayNx3,
