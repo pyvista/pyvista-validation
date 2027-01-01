@@ -18,6 +18,10 @@
 #define PY_ARRAY_UNIQUE_SYMBOL pyvista_validation_fast_ARRAY_API
 #include <numpy/arrayobject.h>
 
+/* GCOV_EXCL_LINE marks lines that tests cannot sensibly run: failed allocations of a fixed size,
+ * a broken import, a keyword whose hash fails, cases that earlier checks rule out, and a 32-bit
+ * default integer. */
+
 /* Whether an optional argument was passed as something other than None. */
 #define GIVEN(obj) ((obj) != NULL && (obj) != Py_None)
 

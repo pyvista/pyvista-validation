@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import importlib.util
 import inspect
 import math
@@ -13,12 +14,14 @@ from typing import Optional
 from typing import Union
 from unittest import mock
 import warnings
+import weakref
 
 import numpy as np
 import pytest
 
 import pyvista_validation
 from pyvista_validation import _accelerate
+from pyvista_validation import _lazy_import
 
 
 class NdarraySubclass(np.ndarray):
@@ -1554,3 +1557,388 @@ def test_finite_check_with_integer_dtype_out_agrees(dtype_out, bad, pure):
                     pyvista_validation.validate_array, pure.validate_array, array,
                     must_be_finite=True, dtype_out=dtype_out, **extra,
                 )  # fmt: skip
+
+
+# One accepted call of every accelerated function.
+ACCEPTED_CALLS = {
+    'check_contains': ([1, 2], 1),
+    'check_greater_than': ([1, 2], 0),
+    'check_instance': (1, int),
+    'check_iterable_items': ([1, 2], int),
+    'check_length': ([1, 2],),
+    'check_less_than': ([1, 2], 3),
+    'check_ndim': ([1, 2], 1),
+    'check_number': (1,),
+    'check_range': ([1, 2], [0, 3]),
+    'check_shape': ([1, 2], 2),
+    'check_string': ('a',),
+    'check_subdtype': (int, np.integer),
+    'check_type': (1, int),
+    'validate_array3': ([1, 2, 3],),
+    'validate_arrayNx3': ([[1, 2, 3]],),
+    'validate_axes': (np.eye(3),),
+    'validate_dimensionality': (2,),
+    'validate_number': (1,),
+    'validate_rotation': (np.eye(3),),
+    'validate_transform3x3': (np.eye(3),),
+    'validate_transform4x4': (np.eye(4),),
+}
+
+
+class NoTruth:
+    """An object without a truth value."""
+
+    def __bool__(self):
+        """Raise, as an array of several elements does."""
+        msg = 'no truth value'
+        raise ValueError(msg)
+
+
+@pytest.mark.parametrize('name', ACCELERATED)
+def test_wrong_arguments_agree(name, pure):
+    fast, slow = getattr(pyvista_validation, name), getattr(pure, name)
+    args = ACCEPTED_CALLS.get(name, ([1, 2],))
+    assert_same(fast, slow, *args)
+    assert_same(fast, slow)
+    assert_same(fast, slow, *args, *[None] * 9)
+    assert_same(fast, slow, *args, unknown=1)
+    # A keyword that is not interned
+    assert_same(fast, slow, *args, **{''.join(reversed('eman')): 'x'})
+
+
+def test_arguments_bind_to_their_own_parameter(pure):
+    fast, slow = pyvista_validation, pure
+    assert_same(fast.check_ndim, slow.check_ndim, [1, 2], 1, ndim=1)
+    # A keyword that is not interned
+    strict = ''.join(reversed('tcirts'))
+    for array in ([2, 1], [1, 1], [1, 2]):
+        for value in (True, False):
+            assert_same(fast.check_sorted, slow.check_sorted, array, **{strict: value})
+
+
+@pytest.mark.parametrize('name', ACCELERATED)
+def test_options_without_a_truth_value_agree(name, pure):
+    fast, slow = getattr(pyvista_validation, name), getattr(pure, name)
+    args = ACCEPTED_CALLS.get(name, ([1, 2],))
+    parameters = inspect.signature(slow).parameters.values()
+    options = [p.name for p in parameters if p.kind is p.KEYWORD_ONLY]
+    if any(p.kind is p.VAR_KEYWORD for p in parameters):
+        options += ['to_list', 'must_be_finite', 'broadcast', 'reshape_to']
+    for option in options:
+        assert_same(fast, slow, *args, **{option: NoTruth()})
+
+
+@pytest.mark.parametrize('spec', [{'strict': NoTruth()}, {'ascending': NoTruth()}])
+def test_sorted_options_without_a_truth_value_agree(spec, pure):
+    for array in ([1, 2], np.arange(40)):
+        assert_same(
+            pyvista_validation.validate_array, pure.validate_array, array, must_be_sorted=spec
+        )
+
+
+@pytest.mark.parametrize('spec', ['ascending', ['strict'], {'by': 1}])
+def test_sorted_options_that_are_not_keywords_raise(spec):
+    for array in ([1, 2], np.arange(40)):
+        with pytest.raises(TypeError):
+            pyvista_validation.validate_array(array, must_be_sorted=spec)
+
+
+def typed_bounds():
+    """Return bounds of every numeric dtype, integers at the limits that tell dtypes apart."""
+    bounds = [np.array(value, dtype) for dtype in 'efdg?F' for value in (0, 1, 100)]
+    for dtype in 'bhilqBHILQ':
+        info = np.iinfo(dtype)
+        values = {0, 1, 100, 300, -1, info.min, info.max}
+        bounds += [np.array(v, dtype) for v in sorted(values) if info.min <= v <= info.max]
+    return bounds
+
+
+@pytest.mark.parametrize('bound', typed_bounds(), ids=lambda b: f'{b.dtype.char}-{b}')
+def test_bounds_of_any_dtype_agree(bound, pure):
+    pair = np.sort(np.array([0, bound.item()], bound.dtype))
+    # The low byte of 300 is 44, which 50 exceeds
+    arrays = ([50], [0, 1, 50], np.array([0.5, 100.0]), np.array([0, 100], np.uint64), [-200, 400])
+    for array in arrays:
+        for strict in (True, False):
+            for name in ('check_greater_than', 'check_less_than'):
+                fast, slow = getattr(pyvista_validation, name), getattr(pure, name)
+                assert_same(fast, slow, array, bound, strict=strict)
+                assert_same(fast, slow, array, bound[()], strict=strict)
+            assert_same(
+                pyvista_validation.check_range, pure.check_range, array, pair, strict_upper=strict
+            )
+
+
+@pytest.mark.parametrize(
+    'rng',
+    [
+        [2**63 + 1, 2**63 + 5],
+        [2**63 + 5, 2**63 + 1],
+        np.array([2**63 + 1, 2**63 + 5], np.uint64),
+        np.array([2**63 + 5, 1], np.uint64),
+        np.array([1, 2**63 + 5], np.uint64),
+        [-(10**30), 1],
+        [0, 10**30],
+        [[0], [1, 2]],
+        [0, [1, 2]],
+    ],
+    ids=repr,
+)
+def test_ranges_of_huge_or_odd_bounds_agree(rng, pure):
+    # Only an empty array passes whatever the bounds are, so it shows bounds in the wrong order
+    for array in (np.array([2**63 + 3], np.uint64), np.array([1]), [0.5], np.array([], np.uint64)):
+        assert_same(pyvista_validation.check_range, pure.check_range, array, rng)
+
+
+@pytest.mark.parametrize('value', [-(10**30), 10**30, [[0], [1, 2]], [1, 2], 2**64 - 1])
+def test_huge_or_odd_single_bounds_agree(value, pure):
+    for name in ('check_greater_than', 'check_less_than'):
+        fast, slow = getattr(pyvista_validation, name), getattr(pure, name)
+        for array in ([1, 2], np.array([1, 2**64 - 2], np.uint64), np.array([-(2**63)])):
+            for strict in (True, False):
+                assert_same(fast, slow, array, value, strict=strict)
+
+
+@pytest.mark.parametrize('dtype', [np.int8, np.int16, np.int32, np.uint8, np.uint32])
+def test_bounds_at_the_limits_of_an_integer_dtype_agree(dtype, pure):
+    info = np.iinfo(dtype)
+    array = np.array([info.min, info.max], dtype)
+    for bound in (info.min - 1, info.min, info.max, info.max + 1):
+        for strict in (True, False):
+            for name in ('check_greater_than', 'check_less_than'):
+                fast, slow = getattr(pyvista_validation, name), getattr(pure, name)
+                assert_same(fast, slow, array, bound, strict=strict)
+
+
+def test_every_half_value_compares_exactly(pure):
+    halves = np.arange(2**16, dtype=np.uint16).view(np.float16)
+    halves = np.sort(halves[np.isfinite(halves)])
+
+    def decline(*args, **kwargs):
+        """Fail, since the fast path answers by itself."""
+        pytest.fail('the fast path declined')
+
+    check = pyvista_validation.check_range
+    fast = _accelerate._wrap(decline, 'check_range', '($module, array, rng, /)', 'm')
+    # Subnormals from the smallest to the largest, and the smallest normal number
+    for bits in (0x0001, 0x0002, 0x0200, 0x0300, 0x03FF, 0x0400, 0x8001, 0x8300, 0x83FF):
+        value = np.array([bits], np.uint16).view(np.float16)
+        fast(value, [float(value[0]), float(value[0])])
+        assert_same(check, pure.check_range, halves, [float(value[0]), np.inf])
+        assert_same(check, pure.check_range, value.astype(float), np.repeat(value, 2))
+    pyvista_validation.check_sorted(halves)
+
+
+@pytest.mark.parametrize(
+    'number',
+    [10**30, -(10**30), 10**400, 2**53 + 1, np.inf, np.nan, [[1], [1, 2]], ['a'], [10**30]],
+    ids=repr,
+)
+def test_sizes_no_array_has_agree(number, pure):
+    fast, slow = pyvista_validation, pure
+    array = np.zeros((2, 2))
+    assert_same(fast.check_ndim, slow.check_ndim, array, number)
+    for option in ('exact_length', 'min_length', 'max_length'):
+        assert_same(fast.check_length, slow.check_length, array, **{option: number})
+
+
+@pytest.mark.parametrize(
+    'shape', [10**30, (10**30, 2), (-5, 2), -5, (2, 'a'), (1,) * 65, [(1,) * 65, (2, 2)]], ids=repr
+)
+def test_shapes_no_array_has_agree(shape, pure):
+    fast, slow = pyvista_validation, pure
+    array = np.zeros((2, 2))
+    assert_same(fast.check_shape, slow.check_shape, array, shape)
+    for option in ('must_have_shape', 'reshape_to', 'broadcast_to'):
+        assert_same(fast.validate_array, slow.validate_array, array, **{option: shape})
+
+
+@pytest.mark.parametrize(
+    'array', [np.array([1, 'a'], object), [[1], [1, 2]], {1, 2}, np.array(None)], ids=repr
+)
+def test_input_that_is_not_numeric_agrees(array, pure):
+    for name in ACCELERATED:
+        args = (array, *ACCEPTED_CALLS.get(name, (None,))[1:])
+        assert_same(getattr(pyvista_validation, name), getattr(pure, name), *args)
+    assert_same(pyvista_validation.check_integer, pure.check_integer, array, strict=True, name='x')
+
+
+class BadIterable:
+    """An iterable that raises when it is iterated or while it is."""
+
+    def __init__(self, at):
+        """Store how many items to give before raising, or None to raise at once."""
+        self.at = at
+
+    def __iter__(self):
+        """Return the iterator, or raise."""
+        if self.at is None:
+            msg = 'no iterator'
+            raise RuntimeError(msg)
+        return self.items()
+
+    def items(self):
+        """Yield the items and raise."""
+        yield from range(self.at)
+        msg = 'no more items'
+        raise RuntimeError(msg)
+
+
+class BadList(list):
+    """A list whose items cannot be read."""
+
+    def __getitem__(self, index):
+        """Raise for any index."""
+        raise RuntimeError(index)
+
+    __iter__ = __getitem__
+
+
+class BadSet(set):
+    """A set that raises after its first item."""
+
+    def __iter__(self):
+        """Yield an item and raise."""
+        yield 1
+        msg = 'no more items'
+        raise RuntimeError(msg)
+
+
+class OddClassInfo:
+    """A class info that is neither a type, a tuple nor a union."""
+
+    def __init__(self, members):
+        """Store the members a union would have."""
+        self.__args__ = members
+
+    def __instancecheck__(self, instance):
+        """Accept everything."""
+        return True
+
+
+def test_objects_that_misbehave_agree(pure):
+    fast, slow = pyvista_validation, pure
+    for items in (BadIterable(None), BadIterable(0), BadIterable(2), BadList([1]), BadSet([1])):
+        assert_same(fast.check_iterable_items, slow.check_iterable_items, items, int)
+        assert_same(fast.check_contains, slow.check_contains, items, 1)
+    for classinfo in (OddClassInfo([int]), OddClassInfo(None), 1, (int, 1)):
+        for allow in (True, False):
+            assert_same(
+                fast.check_instance, slow.check_instance, 1, classinfo, allow_subclass=allow
+            )
+
+
+class BadClass:
+    """An object whose class cannot be read."""
+
+    @property
+    def __class__(self):
+        """Raise instead of returning the class."""
+        msg = 'no class'
+        raise RuntimeError(msg)
+
+
+class FakeMatrix:
+    """A VTK matrix or SciPy rotation returning or raising what it is given."""
+
+    def __init__(self, result):
+        """Store the result."""
+        self.result = result
+
+    def GetData(self):  # noqa: N802
+        """Return the result, or raise it."""
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+    as_matrix = GetData
+
+    def GetElement(self, row, column):  # noqa: N802
+        """Return an element of a matrix counting from zero."""
+        return 3.0 * row + column
+
+
+@pytest.mark.parametrize(
+    'result', [RuntimeError('no data'), list(range(9)), (1.0, 2.0), ('a',) * 9], ids=repr
+)
+@pytest.mark.parametrize('name', ['vtkMatrix3x3', 'Rotation'])
+def test_matrix_objects_that_misbehave_agree(name, result, pure, monkeypatch):
+    for other in ('vtkMatrix3x3', 'vtkMatrix4x4', 'vtkTransform', 'Rotation'):
+        monkeypatch.setitem(vars(_lazy_import), other, type(other, (), {}))
+    monkeypatch.setitem(vars(_lazy_import), name, FakeMatrix)
+    for function in ('validate_transform3x3', 'validate_transform4x4', 'validate_rotation'):
+        fast, slow = getattr(pyvista_validation, function), getattr(pure, function)
+        assert_same(fast, slow, FakeMatrix(result))
+
+
+def test_object_whose_class_cannot_be_read_agrees(pure):
+    for name in ('validate_transform3x3', 'validate_transform4x4'):
+        assert_same(getattr(pyvista_validation, name), getattr(pure, name), BadClass())
+
+
+def test_arrays_too_large_to_copy_agree(pure):
+    fast, slow = pyvista_validation, pure
+    # Views of one element, whose copy no memory can hold
+    huge = np.broadcast_to(0.0, (2**58,))
+    assert_same(fast.validate_array, slow.validate_array, huge, copy=True)
+    assert_same(fast.check_ndim, slow.check_ndim, [1, 2], np.broadcast_to(np.int8(1), (2**58,)))
+    assert_same(fast.check_sorted, slow.check_sorted, huge)
+    assert_same(fast.check_unique, slow.check_unique, huge)
+    columns = np.broadcast_to(np.arange(2.0)[:, None], (2, 2**57))
+    assert_same(fast.check_sorted, slow.check_sorted, columns, axis=None)
+    for shape in ((2**40, 2**40), (2**62,)):
+        assert_same(fast.validate_array, slow.validate_array, np.zeros(1), broadcast_to=shape)
+
+
+class BadSubclassCheck(type):
+    """A metaclass whose subclass check raises."""
+
+    def __subclasscheck__(cls, subclass):
+        """Raise for any class."""
+        raise RuntimeError(subclass)
+
+
+def test_dtype_whose_subclass_check_raises_agrees(pure):
+    class Scalar(np.float64, metaclass=BadSubclassCheck):
+        """A NumPy scalar type that cannot be compared."""
+
+    assert_same(pyvista_validation.check_subdtype, pure.check_subdtype, np.float64, Scalar)
+
+
+def documented(doc):
+    """Return an object whose docstring is the one given, or raises it."""
+
+    def read(self):
+        """Return the docstring, or raise it."""
+        if isinstance(doc, Exception):
+            raise doc
+        return doc
+
+    return type('Documented', (), {'__doc__': property(read)})()
+
+
+def test_wrap_rejects_what_it_cannot_wrap():
+    wrap = _accelerate._wrap
+    with pytest.raises(TypeError, match='takes 4 positional arguments'):
+        wrap(len)
+    for args in ((1, '()', 'm'), ('check_real', 1, 'm'), ('check_real', '()', 1)):
+        with pytest.raises(TypeError, match='expects strings'):
+            wrap(len, *args)
+    assert wrap(len, 'no_fast_path', '()', 'm') is len
+    with pytest.raises(TypeError):
+        wrap(documented(1), 'check_real', '()', 'm')
+    with pytest.raises(RuntimeError, match='no docstring'):
+        wrap(documented(RuntimeError('no docstring')), 'check_real', '()', 'm')
+
+
+def test_wrapped_function_is_released_with_its_builtin():
+    def function(array, /, *, name='Array'):
+        """Accept anything."""
+        return array
+
+    released = weakref.ref(function)
+    builtin = _accelerate._wrap(function, 'check_real', '($module, array, /)', 'm')
+    assert builtin([1]) == [1]
+    del function, builtin
+    gc.collect()
+    assert released() is None

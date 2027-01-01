@@ -19,7 +19,7 @@ coverage:
         if_no_uploads: error
       c:
         flags: [c]
-        target: 90%
+        target: 99%
         if_not_found: failure
         if_no_uploads: error
       # Lines where NumPy's stubs return Any stay imprecise.
@@ -34,7 +34,7 @@ coverage:
         target: 95%
       c:
         flags: [c]
-        target: 90%
+        target: 95%
       typing:
         flags: [typing]
         target: 98.5%
