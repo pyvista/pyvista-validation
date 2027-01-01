@@ -935,26 +935,18 @@ def validate_array(
             raise _object_array_error(arr)
         listed: object = np.full(arr_out.shape, arr, dtype=object).tolist()
         return cast('_AnyArrayOut', _to_tuple(listed) if to_tuple else listed)
-    exact = None
-    # A flat sequence that starts with a float is cast as NumPy reads it
-    if (
-        isinstance(arr, (list, tuple))
-        and arr
-        and type(arr[0]) is not float
-        and arr_out.dtype.char == 'd'
-        and (to_tuple or to_list if dtype_out is None else _integer_limits(dtype_out) is not None)
-    ):
-        exact = _exact_integers(arr, arr_out, reshape_to, dtype_out is not None)
-    if (
-        exact is not None
-        and (to_tuple or to_list)
-        and (dtype_out is None or dtype_out is int)
-        and not _holds_float(exact)
-    ):
-        listed = _tolist(exact)
-        return cast('_AnyArrayOut', _to_tuple(listed) if to_tuple else listed)
-    if exact is not None and dtype_out is not None:
-        arr_out = _integer_array(exact, dtype_out, name)
+    integers = None
+    # NumPy reads integers as floats beside a float or a negative number
+    if isinstance(arr, (list, tuple)) and arr and arr_out.dtype.char == 'd':
+        if (to_tuple or to_list) and (dtype_out is None or dtype_out is int):
+            exact = None if type(arr[0]) is float else _exact_integers(arr, arr_out, reshape_to)
+            if exact is not None:
+                return cast('_AnyArrayOut', _to_tuple(exact) if to_tuple else exact)
+        limits = None if dtype_out is None else _integer_limits(dtype_out)
+        if limits is not None:
+            integers = _reread_integers(arr, arr_out, limits, dtype_out, reshape_to)
+    if integers is not None:
+        arr_out = integers
     # A list or tuple of an unsigned array already holds Python ints
     elif dtype_out is not None and not (
         dtype_out is int and arr_out.dtype.kind == 'u' and (to_tuple or to_list)
@@ -2395,11 +2387,11 @@ def _changes_shape(shape: tuple[int, ...], reshape_to: object, /) -> bool:
 _FIRST_BEYOND_INT64 = 2.0**63
 
 # The largest magnitude below which ``float64`` holds every integer.
-_EXACT_AS_FLOAT = 2**53
+_EXACT_AS_FLOAT = 2.0**53
 
 
 def _asarray_any(
-    obj: object, dtype: type[object] | None = None, /
+    obj: object, dtype: _DTypeLike | type[object] | None = None, /
 ) -> npt.NDArray[np.generic[object]]:
     """Convert any object to an array, typing what NumPy leaves as ``Any``."""
     return cast('npt.NDArray[np.generic[object]]', np.asarray(obj, dtype=dtype))
@@ -2414,10 +2406,6 @@ _INTEGER_LIMITS: dict[object, _Limits | None] = {}
 
 def _integer_limits(dtype: _DTypeLike, /) -> _Limits | None:
     """Return the limits of an integer dtype, or None for any other dtype."""
-    kind = type(dtype)
-    # Only a type, a string and a dtype equal nothing that names another dtype
-    if not (kind is type or kind is str or isinstance(dtype, np.dtype)):
-        return _uncached_integer_limits(dtype)
     try:
         return _INTEGER_LIMITS[dtype]
     except KeyError:
@@ -2480,25 +2468,37 @@ def _check_within(
         raise ValueError(msg)
 
 
-def _integer_array(
-    exact: npt.NDArray[_AnyScalar], dtype: _DTypeLike, name: str, /
-) -> npt.NDArray[_AnyScalar]:
-    """Return an array of exact numbers as an array of an integer dtype that holds them."""
-    flat = cast('list[float]', _tolist(exact.ravel()))
-    limits = cast('_Limits', _integer_limits(dtype))
-    _check_within(_truncated(min(flat)), _truncated(max(flat)), limits, dtype, name)
-    integers = [int(item) for item in flat]
-    if integers != flat:
-        msg = f'{name} values must all be integers to have dtype {_dtype_of(dtype).name}.'
-        raise ValueError(msg)
-    whole = cast('npt.NDArray[_AnyScalar]', np.empty(exact.size, dtype=object))
-    whole[:] = integers
-    return _astype(whole.reshape(exact.shape), dtype)
-
-
-def _holds_float(exact: npt.NDArray[_AnyScalar], /) -> bool:
-    """Return whether an array of exact numbers holds a float."""
-    return any(type(item) is float for item in cast('list[object]', _tolist(exact.ravel())))
+def _reread_integers(
+    arr: object,
+    array: npt.NDArray[np.generic[object]],
+    limits: _Limits,
+    dtype: _DTypeLike | None,
+    reshape_to: int | tuple[int, ...] | None,
+    /,
+) -> npt.NDArray[_AnyScalar] | None:
+    """Return a sequence read as integers if its float array may round any, or None."""
+    if not array.size:
+        return None
+    low, high = _span(array)
+    if -_EXACT_AS_FLOAT < low <= high < _EXACT_AS_FLOAT:
+        return None
+    lowest, highest = limits
+    # The largest 64-bit integer reads as the float one above it
+    if not lowest <= low <= high <= highest + 1:
+        return None
+    try:
+        with np.errstate(invalid='raise'):
+            integers = cast('npt.NDArray[np.int64]', _asarray_any(arr, dtype))
+    except (ArithmeticError, TypeError, ValueError):
+        return None
+    if reshape_to is not None:
+        integers = integers.reshape(reshape_to)
+    if integers.shape != array.shape:
+        integers = np.broadcast_to(integers, array.shape)
+    # An integer that wrapped or lost a fraction reads as another float
+    if not np.array_equal(integers.astype(np.float64), array):
+        return None
+    return cast('npt.NDArray[_AnyScalar]', integers)
 
 
 def _flat(
@@ -2525,47 +2525,28 @@ def _truncated(number: float, /) -> float:
     return int(number) if math.isfinite(number) else number
 
 
-def _exact_number(item: object, /) -> float:
-    """Return an integer as an ``int`` and any other real number as a ``float``."""
-    if isinstance(item, np.ndarray):
-        item = item.item()
-    if isinstance(item, (int, np.integer, np.bool_)):
-        return int(item)
-    return float(cast('float', item))
-
-
 def _exact_integers(
     arr: object,
     array: npt.NDArray[np.generic[object]],
     reshape_to: int | tuple[int, ...] | None,
-    mixed: bool,
     /,
-) -> npt.NDArray[_AnyScalar] | None:
-    """Return the exact numbers of a sequence NumPy read as floats as an object array, or None."""
+) -> object:
+    """Return nested lists of the integers of a sequence that NumPy read as floats, or None."""
     if not array.size:
         return None
     low, high = _span(array)
-    beyond = _EXACT_AS_FLOAT if mixed else _FIRST_BEYOND_INT64
-    if -beyond < low <= high < beyond or math.isnan(low):
+    if -_FIRST_BEYOND_INT64 < low <= high < _FIRST_BEYOND_INT64 or math.isnan(low):
         return None
     items = cast('npt.NDArray[_AnyScalar]', _asarray_any(arr, object))
     flat = cast('list[object]', _tolist(items.ravel()))
+    if not all(isinstance(item, (int, np.integer)) for item in flat):
+        return None
     integers = cast('npt.NDArray[_AnyScalar]', np.empty(items.size, dtype=object))
-    if not mixed:
-        if not all(isinstance(item, (int, np.integer)) for item in flat):
-            return None
-        integers[:] = [int(cast('int', item)) for item in flat]
-    else:
-        # Floats stay as they are next to an integer that float64 rounds
-        plain = set(map(type, flat)) <= {int, float}
-        numbers = cast('list[float]', flat) if plain else [_exact_number(item) for item in flat]
-        if not any(isinstance(n, int) and abs(n) > _EXACT_AS_FLOAT for n in numbers):
-            return None
-        integers[:] = numbers
+    integers[:] = [int(cast('int', item)) for item in flat]
     shaped = integers.reshape(items.shape)
     if reshape_to is not None:
         shaped = shaped.reshape(reshape_to)
-    return np.broadcast_to(shaped, array.shape)
+    return _tolist(np.broadcast_to(shaped, array.shape))
 
 
 def _astype(array: npt.NDArray[_AnyScalar], dtype: _DTypeLike, /) -> npt.NDArray[_AnyScalar]:

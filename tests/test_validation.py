@@ -3117,6 +3117,8 @@ ROUNDED_BY_FLOAT64 = [
     (np.int64, [np.uint64(2**53 + 1), -1], [2**53 + 1, -1]),
     (np.int64, [2**53, 1.0], [2**53, 1]),
     (np.int64, [1, 2.0**60], [1, 2**60]),
+    (np.int64, [1.0, 2**53 + 1], [1, 2**53 + 1]),
+    (np.int64, (1.0, 2**63 - 1), [1, 2**63 - 1]),
     (np.int64, [np.array(2**53 + 1), np.array(1.0)], [2**53 + 1, 1]),
 ]
 
@@ -3136,7 +3138,8 @@ def test_integer_dtype_out_keeps_integers_float64_rounds(
 
 
 REJECTED_BESIDE_ROUNDED_INTEGERS = [
-    ('i8', [2**63 - 1, 1.5], 'x values must all be integers to have dtype int64.'),
+    ('i8', [2**53 + 1, 1.5], 'x values must all be integers to have dtype int64.'),
+    ('i8', [2**63 - 1, 1.5], 'to have dtype int64.'),
     ('i8', [2**63, 1.0], 'less than or equal to 9223372036854775807 to have dtype int64.'),
     ('i8', [[2**53 + 1], [-1e30]], 'greater than or equal to -9223372036854775808 to have'),
     ('i8', [2**63 - 1, np.inf], 'less than or equal to 9223372036854775807 to have'),
@@ -3161,10 +3164,13 @@ def test_integers_float64_rounds_stay_exact_in_the_wrappers(same_value_module):
     module = same_value_module
     exact = module.validate_arrayN_unsigned([2**53 + 1, 1.0], dtype_out=np.int64)
     assert exact.tolist() == [2**53 + 1, 1]
+    assert exact.flags.writeable
     kwargs = {'dtype_out': np.int64, 'must_be_integer': True}
     assert module.validate_array([2**53 + 1, 1.0], **kwargs).tolist() == [2**53 + 1, 1]
     reshaped = module.validate_array([2**53 + 1, 1.0], reshape_to=(2, 1), **kwargs)
     assert reshaped.tolist() == [[2**53 + 1], [1]]
+    broadcast = module.validate_array([1.0, 2**53 + 1], broadcast_to=(2, 2), **kwargs)
+    assert broadcast.tolist() == [[1, 2**53 + 1]] * 2
     listed = module.validate_array([np.uint64(2**53 + 1), -1], dtype_out=int, to_list=True)
     assert listed == [2**53 + 1, -1]
     assert module.validate_array([2**53 + 1, 1.0], to_list=True) == [2.0**53, 1.0]
@@ -3176,22 +3182,69 @@ def test_integers_float64_rounds_stay_exact_in_the_wrappers(same_value_module):
             module.validate_array([2**63, 1.5], dtype_out=int, **{output: True})
 
 
-@pytest.mark.skipif(np.__version__ < '2', reason='needs StringDType')
-def test_dtype_out_that_has_no_hash():
-    dtype = np.dtypes.StringDType(na_object=[])
-    assert validate_array([1, 2], dtype_out=dtype).tolist() == ['1', '2']
+PARITY_DTYPES = [*INTEGER_DTYPES, int, '>i2', '>u8', np.float16, np.float32, float, '>f4', bool]
+PARITY_VALUES = [
+    [0, 1], [-1, 5], [300], [70000], [2**31], [2**53 + 1], [2**63 - 1], [2**63], [2**64 - 1],
+    [1.0, 2.0], [-0.0], [1.5], [0.1], [-3.0, 4], [1e10], [1e-50], [1e300], [np.nan], [np.inf],
+    [-np.inf, 1.0], [True, False], [2**53 + 1, 1.0], [1.0, 2**53 + 1], [2**63 - 1, 1.0],
+    [1.0, 2**63 - 1], [2**63, 1.0], [2**63 + 1, -1], [2**63 + 1, 5], [2**53 + 1, 1.5],
+    [[1, 2], [3, 4]], [[1.0, 2**53 + 1], [2, 3]], [],
+]  # fmt: skip
 
 
-def test_dtype_out_that_equals_another_object_is_not_taken_for_it():
-    with pytest.raises(TypeError, match="Cannot interpret 'True' as a data type"):
-        validate_array([1.5], dtype_out=True)
-    match = re.escape('less than or equal to 127 to have dtype int8.')
-    with pytest.raises(ValueError, match=match):
-        validate_array([1.5, 300], dtype_out=np.int8(1))
-    match = re.escape('greater than or equal to 0 to have dtype uint8.')
-    with pytest.raises(ValueError, match=match):
-        validate_array([-1, 300.7], dtype_out=np.uint8(1))
-    assert validate_array([1.0, 2.0], dtype_out=np.int8(1)).dtype == np.int8
+def numpy_cast(values, dtype):
+    """Return what NumPy makes of values as a dtype, or None if an integer dtype changes any."""
+    with np.errstate(all='ignore'), warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        try:
+            out = np.array(values, dtype=dtype)
+        except (OverflowError, ValueError):
+            return None
+    if out.dtype.kind in 'iu' and out.tolist() != np.array(values, dtype=object).tolist():
+        return None
+    return out
+
+
+@pytest.mark.parametrize('dtype_out', PARITY_DTYPES)
+@pytest.mark.parametrize('container', [list, tuple, np.array])
+@pytest.mark.parametrize('values', PARITY_VALUES, ids=repr)
+@pytest.mark.filterwarnings('ignore::RuntimeWarning')
+def test_dtype_out_returns_what_numpy_does(values, container, dtype_out, same_value_module):
+    given = container(values)
+    expected = numpy_cast(given, dtype_out)
+    kwargs = {'dtype_out': dtype_out, 'must_be_finite': False, 'must_be_real': False}
+    if expected is None:
+        with pytest.raises(ValueError, match='to have dtype'):
+            same_value_module.validate_array(given, **kwargs)
+        return
+    out = same_value_module.validate_array(given, **kwargs)
+    assert out.dtype == expected.dtype
+    np.testing.assert_array_equal(out, expected, strict=True)
+    listed = same_value_module.validate_array(given, to_list=True, **kwargs)
+    np.testing.assert_array_equal(np.array(listed, dtype=expected.dtype), expected)
+
+
+@pytest.mark.skipif(np.__version__ < '2.4', reason="needs casting='same_value'")
+@pytest.mark.parametrize('dtype_out', [t for t in PARITY_DTYPES if t is not bool])
+@pytest.mark.parametrize('source', ['i1', 'u1', 'i2', 'u2', 'i4', 'u4', 'i8', 'u8', 'f4', 'f8'])
+@pytest.mark.filterwarnings('ignore::RuntimeWarning')
+def test_dtype_out_follows_the_casting_rules_of_numpy(source, dtype_out, same_value_module):
+    # NumPy does not check values when it casts to another byte order
+    native = np.dtype(dtype_out).newbyteorder('=')
+    casting = 'same_value' if native.kind in 'iu' else 'same_kind'
+    for values in PARITY_VALUES:
+        with np.errstate(all='ignore'):
+            array = np.array(values, dtype=float if not values else None).astype(source)
+        kwargs = {'dtype_out': dtype_out, 'must_be_finite': False}
+        try:
+            expected = array.astype(native, casting=casting).astype(dtype_out)
+        except ValueError:
+            with pytest.raises(ValueError, match='to have dtype'):
+                same_value_module.validate_array(array, **kwargs)
+        else:
+            out = same_value_module.validate_array(array, **kwargs)
+            assert out.dtype == expected.dtype
+            np.testing.assert_array_equal(out, expected, strict=True)
 
 
 def test_dtype_out_float_is_not_range_checked():

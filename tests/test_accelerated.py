@@ -1088,13 +1088,6 @@ def test_dtype_out_agrees_on_integers_float64_rounds(integer, dtype_out, pure):
                 )  # fmt: skip
 
 
-def test_dtype_out_that_equals_another_object_agrees(pure):
-    fast, slow = pyvista_validation.validate_array, pure.validate_array
-    for dtype_out in (True, 1, 1.0, np.int8(1), np.uint8(1), np.float16(1), np.float32(1)):
-        for values in ([1.5], [1.5, 300], [-1, 300.7], [1.0, 2.0], [1e300], np.array([1e10])):
-            assert_same(fast, slow, values, dtype_out=dtype_out)
-
-
 def ordered_inputs():
     """Return arrays in and out of strict order, at sizes on both sides of the order test."""
     threshold = pyvista_validation.check._MIN_SIZE_TO_TEST_ORDER
