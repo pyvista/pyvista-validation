@@ -3008,6 +3008,24 @@ def test_nan_without_the_finite_check_is_reported_by_the_failing_check():
         validate_number(np.nan, must_be_nonnegative=True, must_be_finite=False, name='x')
 
 
+def test_must_be_sorted_empty_dict_runs_the_check():
+    assert validate_array([1, 3], must_be_sorted={}).tolist() == [1, 3]
+    with pytest.raises(ValueError, match='must be sorted in ascending order'):
+        validate_array([3, 1], must_be_sorted={})
+    assert validate_array([3, 1], must_be_sorted={'ascending': False}).tolist() == [3, 1]
+    assert validate_array([3, 1], must_be_sorted=False).tolist() == [3, 1]
+    assert validate_array([3, 1], must_be_sorted=np.False_).tolist() == [3, 1]
+    with pytest.raises(ValueError, match='must be sorted'):
+        validate_array([3, 1], must_be_sorted=np.True_)
+
+
+@pytest.mark.parametrize('value', ['descending', None, 1, 0, ['ascending'], 1.5], ids=repr)
+def test_must_be_sorted_rejects_other_types(value):
+    match = 'must_be_sorted must be a bool or a dict of keyword arguments for check_sorted'
+    with pytest.raises(TypeError, match=match):
+        validate_array([1, 2], must_be_sorted=value)
+
+
 TIME_VALUES = [
     np.timedelta64(5, 's'),
     np.array([1, 2], dtype='timedelta64[s]'),

@@ -13,6 +13,7 @@ A ``validate`` function typically:
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import inspect
 import itertools
 import math
@@ -748,7 +749,8 @@ def validate_array(
 
         To check for descending order, enforce strict ordering, or to check
         along a different axis, use a ``dict`` with keyword arguments that
-        will be passed to ``check_sorted``.
+        will be passed to ``check_sorted``. An empty ``dict`` is the same as
+        ``True``.
 
     must_be_unique : bool, default: False
         :func:`Check <pyvista_validation.check.check_unique>`
@@ -938,11 +940,17 @@ def validate_array(
             strict_upper=strict_upper_bound,
             name=name,
         )
-    if must_be_sorted:
-        if isinstance(must_be_sorted, bool):
-            check_sorted(arr_out, name=name)
-        else:
+    if must_be_sorted is not False:
+        if isinstance(must_be_sorted, Mapping):
             check_sorted(arr_out, **must_be_sorted, name=name)
+        elif not isinstance(must_be_sorted, (bool, np.bool_)):
+            msg = (  # type: ignore[unreachable]
+                'must_be_sorted must be a bool or a dict of keyword arguments for check_sorted. '
+                f'Got {type(must_be_sorted)} instead.'
+            )
+            raise TypeError(msg)
+        elif must_be_sorted:
+            check_sorted(arr_out, name=name)
     if must_be_unique:
         check_unique(arr_out, name=name)
 

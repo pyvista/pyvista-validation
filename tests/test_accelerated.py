@@ -978,6 +978,26 @@ def test_size_checks_agree(size, pure):
             assert_same(pyvista_validation.check_length, pure.check_length, value, **kwargs)
 
 
+SORTED_VALUES = [
+    True, False, {}, {'ascending': False}, {'strict': True}, {'axis': 0}, {'bad': 1}, 'descending',
+    None, 0, 1, [], (), np.True_, np.False_, 1.5,
+]  # fmt: skip
+
+
+@pytest.mark.parametrize('must_be_sorted', SORTED_VALUES, ids=repr)
+def test_must_be_sorted_agrees(must_be_sorted, pure):
+    for value in ([3, 1], [1, 3], (1.0, 1.0), np.array([[2, 1], [0, 5]]), [], 2.0, [1, np.nan]):
+        for output in ({}, {'to_list': True}, {'to_tuple': True}):
+            assert_same(
+                pyvista_validation.validate_array, pure.validate_array, value,
+                must_be_sorted=must_be_sorted, **output,
+            )  # fmt: skip
+            assert_same(
+                pyvista_validation.validate_arrayN, pure.validate_arrayN, value,
+                must_be_sorted=must_be_sorted, **output,
+            )  # fmt: skip
+
+
 TIME_INPUTS = [
     np.timedelta64(5, 's'),
     np.array([1, 2], dtype='timedelta64[s]'),
