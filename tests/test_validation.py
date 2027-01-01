@@ -2828,7 +2828,8 @@ CHANGED_BY_THE_CAST = [
 def same_value_module(request, monkeypatch):
     from pyvista_validation import validate as module
 
-    monkeypatch.setattr(module, '_SAME_VALUE', request.param and module._SAME_VALUE)
+    for probe in ('_SAME_VALUE', '_REPORTS_OVERFLOW'):
+        monkeypatch.setattr(module, probe, request.param and getattr(module, probe))
     return module
 
 
@@ -2929,6 +2930,10 @@ REJECTED_BY_THE_CAST = [
     (np.float16, NEW_YEAR, 'less than or equal to 65504.0 to have dtype float16.'),
     (np.float16, np.array([1, -100000], dtype=SECONDS), 'greater than or equal to -65504.0 to'),
     (np.int64, np.array(['NaT'], dtype='datetime64[s]'), 'x values must not be NaT to have'),
+    (float, np.array(['NaT'], dtype=SECONDS), 'x values must not be NaT to have dtype float64.'),
+    (np.float16, np.array([1, 'NaT'], dtype=SECONDS), 'x values must not be NaT to have dtype'),
+    (np.longdouble, np.array(['NaT'], dtype='datetime64[s]'), 'x values must not be NaT to have'),
+    ('>f4', np.array(['NaT'], dtype='>M8[s]'), 'x values must not be NaT to have dtype float32.'),
     ('>i2', [np.nan], 'x values must not be NaN to have dtype int16.'),
     ('>i2', [np.inf], 'less than or equal to 32767 to have dtype int16.'),
     ('>i2', np.array([-1e10]), 'greater than or equal to -32768 to have dtype int16.'),
@@ -2995,6 +3000,9 @@ ACCEPTED_BY_THE_CAST = [
     (np.int64, [2**53, 1.0], [2**53, 1]),
     (np.int64, [np.array(2**53 + 1), np.array(1.0)], [2**53 + 1, 1]),
     (float, np.array([90], dtype=SECONDS), [90.0]),
+    (np.float16, np.array([65504], dtype='>m8[s]'), [65504.0]),
+    (np.float32, NEW_YEAR, [1577836800.0]),
+    (np.float32, np.append(np.zeros(40), np.inf), [0.0] * 40 + [np.inf]),
 ]
 
 
