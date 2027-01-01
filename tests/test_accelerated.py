@@ -8,6 +8,7 @@ import math
 import numbers
 import pickle
 import random
+import subprocess
 import sys
 from types import SimpleNamespace
 from typing import Optional
@@ -919,6 +920,9 @@ SIZED_INPUTS = [
 @pytest.mark.parametrize('output', [{}, {'to_list': True}, {'to_tuple': True}])
 def test_dtype_out_sized_from_the_data_agrees(dtype_out, output, pure):
     for values in SIZED_INPUTS:
+        # NumPy 1 can crash when it casts bytes that are not a date to datetime64
+        if np.__version__ < '2' and dtype_out == 'M8[s]' and np.asarray(values).dtype.kind == 'S':
+            continue
         for name in ('validate_array', 'validate_arrayN', 'validate_number'):
             fast, slow = getattr(pyvista_validation, name), getattr(pure, name)
             actual = outcome(fast, values, dtype_out=dtype_out, must_be_real=False, **output)
@@ -1165,6 +1169,36 @@ def test_validate_axes_agrees_on_subclass_and_layout(axes, normalize, pure):
         compare(rows, outcome(pure.validate_axes, *axes, normalize=normalize))
         pair = outcome(pyvista_validation.validate_axes, axes[0], axes[1], normalize=normalize)
         compare(pair, outcome(pure.validate_axes, axes[0], axes[1], normalize=normalize))
+
+
+class ReadOnce:
+    """Minimal iterable whose items can only be read once."""
+
+    def __init__(self, items):
+        """Hold the one iterator over the items."""
+        self.items = iter(items)
+
+    def __iter__(self):
+        """Return the same iterator every time."""
+        return self.items
+
+
+@pytest.mark.parametrize('must_contain', [2, 9, np.array([1, 2]), 'a'], ids=repr)
+def test_check_contains_reads_a_single_use_iterable_alike(must_contain, pure):
+    left = []
+    for function in (pyvista_validation.check_contains, pure.check_contains):
+        container = ReadOnce([1, 2, 3])
+        outcome(function, container, must_contain)
+        left.append(list(container))
+    assert left[0] == left[1]
+
+
+def test_import_does_not_load_masked_arrays():
+    code = (
+        'import sys, numpy; before = "numpy.ma" in sys.modules; '
+        'import pyvista_validation; sys.exit(("numpy.ma" in sys.modules) != before)'
+    )
+    assert subprocess.run([sys.executable, '-c', code], check=False).returncode == 0
 
 
 @pytest.mark.parametrize('must_contain', [2, 9, np.array([1, 2]), 'a'], ids=repr)

@@ -1243,9 +1243,18 @@ static PyObject *fast_validate_axes(PyObject *const *args, Py_ssize_t nargs, PyO
     if (!normalize) {
         return axes_array;
     }
-    /* NumPy lays the normalized array out as its input, which only Python reproduces */
+    /* NumPy lays the normalized array out as its input; only Python handles strided layouts */
     int c_ordered = PyArray_IS_C_CONTIGUOUS((PyArrayObject *)axes_array);
+    int f_ordered = PyArray_IS_F_CONTIGUOUS((PyArrayObject *)axes_array);
     Py_DECREF(axes_array);
+    if (!c_ordered && f_ordered) {
+        npy_intp dims[2] = {3, 3};
+        PyObject *out = PyArray_EMPTY(2, dims, NPY_DOUBLE, 1);
+        for (int k = 0; out != NULL && k < 9; k++) {
+            ((double *)PyArray_DATA((PyArrayObject *)out))[k] = n[3 * (k % 3) + k / 3];
+        }
+        return out;
+    }
     if (!c_ordered) {
         RETURN_FALLBACK;
     }

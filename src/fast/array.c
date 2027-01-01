@@ -2,10 +2,26 @@
 
 #define MAXDIMS 64
 
-/* Whether an array is an np.ma.MaskedArray, which every fast path leaves to Python. */
+/* Whether an array is an np.ma.MaskedArray; none exists until numpy.ma is imported. */
 static inline int is_masked(PyObject *array)
 {
-    return !PyArray_CheckExact(array) && PyObject_TypeCheck(array, (PyTypeObject *)cache.ma_MaskedArray);
+    if (PyArray_CheckExact(array)) {
+        return 0;
+    }
+    if (cache.ma_MaskedArray == NULL) {
+        PyObject *name = PyUnicode_FromString("numpy.ma");
+        PyObject *module = name == NULL ? NULL : PyImport_GetModule(name);
+        Py_XDECREF(name);
+        if (module != NULL) {
+            cache.ma_MaskedArray = PyObject_GetAttrString(module, "MaskedArray");
+            Py_DECREF(module);
+        }
+        if (cache.ma_MaskedArray == NULL) {
+            PyErr_Clear();
+            return 0;
+        }
+    }
+    return PyObject_TypeCheck(array, (PyTypeObject *)cache.ma_MaskedArray);
 }
 
 /* np.asanyarray or np.asarray, with the copy rule of _cast_to_numpy: a new reference to an
