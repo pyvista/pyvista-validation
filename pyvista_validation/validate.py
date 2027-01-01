@@ -809,11 +809,12 @@ def validate_array(
     # Check data values. These checks are for numbers, which the cast states; NumPy raises for
     # anything else.
     numeric = cast('npt.NDArray[_Scalar]', arr_out)
-    if must_be_nonnegative:
-        check_nonnegative(numeric, name=name)
-    # Check finite before setting dtype since dtype change can fail with inf
+    # Check finite first so NaN and Inf are reported as such, and before setting dtype since
+    # dtype change can fail with inf
     if must_be_finite:
         check_finite(numeric, name=name)
+    if must_be_nonnegative:
+        check_nonnegative(numeric, name=name)
     if must_be_integer:
         check_integer(numeric, strict=False, name=name)
     if must_be_in_range is not None:
