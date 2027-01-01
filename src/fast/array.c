@@ -2,13 +2,14 @@
 
 #define MAXDIMS 64
 
-/* Whether NumPy always makes a new array from an object of this type. */
+/* Whether NumPy always makes a new array from an object of this type; a structured scalar is a
+ * view of the array it comes from. */
 static int makes_new_array(PyObject *obj)
 {
     return PyList_CheckExact(obj) || PyTuple_CheckExact(obj) || PyRange_Check(obj) ||
            PyFloat_CheckExact(obj) || PyLong_CheckExact(obj) || PyBool_Check(obj) ||
            PyComplex_CheckExact(obj) || PyUnicode_CheckExact(obj) || PyBytes_CheckExact(obj) ||
-           PyArray_IsScalar(obj, Generic);
+           (PyArray_IsScalar(obj, Generic) && !PyArray_IsScalar(obj, Void));
 }
 
 /* np.asanyarray or np.asarray, with the copy rule of _cast_to_numpy: a new reference to an

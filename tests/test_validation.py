@@ -3203,6 +3203,7 @@ def test_copy_does_not_share_memory_with_a_vtk_array():
     data.Fill(1.0)
     out = validate_array(data, copy=True)
     out[:] = 5.0
+    'structured scalar': lambda: np.ones(2, [('a', int)])[0],
     assert data.GetValue(0) == 1.0
     assert not np.shares_memory(out, np.asarray(data))
 

@@ -1073,6 +1073,7 @@ COPIED = {
     'float': lambda: 2.0,
     'numpy float': lambda: np.float64(2.0),
     'range': lambda: range(3),
+    'structured scalar': lambda: np.ones(2, [('a', int)])[0],
     'list subclass': lambda: type('Listed', (list,), {})([1, 2]),
 }
 

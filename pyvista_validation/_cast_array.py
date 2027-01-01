@@ -212,7 +212,10 @@ def _cast_to_numpy(
                 # A base-class view of a subclass still shares its memory
                 if np.may_share_memory(out, arr):
                     out = out.copy()
-            elif type(arr) not in _NEW_ARRAY_TYPES and not isinstance(arr, np.generic):
+            elif type(arr) not in _NEW_ARRAY_TYPES and (
+                not isinstance(arr, np.generic) or isinstance(arr, np.void)
+            ):
+                # A structured scalar is a view of the array it comes from
                 out = out.copy()
     except ValueError as e:
         msg = f'Input cannot be cast as {np.ndarray}.'
