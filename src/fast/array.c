@@ -194,6 +194,31 @@ static Py_ssize_t read_numbers(PyObject *spec, double **numbers, PyObject **hold
     return PyArray_SIZE((PyArrayObject *)doubles);
 }
 
+/* Whether `value` is among the exact ints of a list or tuple, when a double holds every one of
+ * them exactly: 1, 0, or -1 for any other spec. */
+static int plain_ints_hold(PyObject *spec, npy_intp value)
+{
+    int is_list = PyList_CheckExact(spec);
+    if (!is_list && !PyTuple_CheckExact(spec)) {
+        return -1;
+    }
+    Py_ssize_t n = is_list ? PyList_Size(spec) : PyTuple_Size(spec);
+    int found = n > 0 ? 0 : -1;
+    for (Py_ssize_t i = 0; i < n; i++) {
+        PyObject *item = is_list ? PyList_GetItem(spec, i) : PyTuple_GetItem(spec, i);
+        if (!PyLong_CheckExact(item)) {
+            return -1;
+        }
+        int overflow;
+        long long v = PyLong_AsLongLongAndOverflow(item, &overflow);
+        if (overflow != 0 || v <= -(1LL << 53) || v >= (1LL << 53)) {
+            return -1;
+        }
+        found |= v == value;
+    }
+    return found;
+}
+
 /* Whether `value` is among the numbers of `spec`, the way `value in np.atleast_1d(spec)`
  * decides it. 1, 0, or -1 to fall back. */
 static int number_in(npy_intp value, PyObject *spec, int whole)
@@ -205,6 +230,10 @@ static int number_in(npy_intp value, PyObject *spec, int whole)
             return -1;
         }
         return v == value;
+    }
+    int among = plain_ints_hold(spec, value);
+    if (among >= 0) {
+        return among;
     }
     double *numbers;
     PyObject *holder;
@@ -357,6 +386,10 @@ static int subdtype_ok(PyArray_Descr *descr, PyObject *base)
     Py_ssize_t n = PySequence_Size(base);
     for (Py_ssize_t i = 0; i < n; i++) {
         PyObject *item = PySequence_GetItem(base, i);
+        if (item == NULL) {
+            PyErr_Clear();
+            return -1;
+        }
         int match = subdtype(descr, item);
         Py_DECREF(item);
         if (match != 0) {
@@ -368,24 +401,59 @@ static int subdtype_ok(PyArray_Descr *descr, PyObject *base)
 
 /* ---- Output ------------------------------------------------------------------------------ */
 
+/* dtype_out as NumPy reads it. */
+typedef struct {
+    int typenum;
+    int bits;
+    int native;           /* whether its byte order is the machine's */
+    PyArray_Descr *descr; /* a new reference, or NULL when there is none */
+} out_dtype;
+
+/* The dtype the builtin `int` names, set once at import. */
+static PyArray_Descr *int_descr;
+
+/* Ask NumPy which dtype the builtin `int` names. */
+static int find_int_descr(void)
+{
+    return PyArray_DescrConverter((PyObject *)&PyLong_Type, &int_descr) ? 0 : -1;
+}
+
+/* Read dtype_out. 0 when NumPy does not read it, with the error cleared. */
+static int read_out(PyObject *dtype, out_dtype *out)
+{
+    if (dtype == (PyObject *)&PyLong_Type) {
+        out->descr = int_descr;
+        Py_INCREF((PyObject *)int_descr);
+    }
+    else if (dtype == (PyObject *)&PyFloat_Type) {
+        out->descr = PyArray_DescrFromType(NPY_DOUBLE);
+    }
+    else if (!PyArray_DescrConverter(dtype, &out->descr)) {
+        PyErr_Clear();
+        out->descr = NULL;
+        return 0;
+    }
+    out->typenum = out->descr->type_num;
+    out->bits = 8 * (int)PyDataType_ELSIZE(out->descr);
+    out->native = PyArray_ISNBO(out->descr->byteorder);
+    return 1;
+}
+
 /* ndarray.astype(dtype, copy=False) to a numeric or bool dtype, or the fallback for any other
  * dtype. */
-static PyObject *cast_to(PyArrayObject *array, PyObject *dtype)
+static PyObject *cast_to(PyArrayObject *array, const out_dtype *dtype)
 {
-    if (dtype == (PyObject *)&PyFloat_Type && PyArray_TYPE(array) == NPY_DOUBLE &&
+    int from = PyArray_TYPE(array);
+    /* A number type the array has, both in the machine's byte order, leaves the array as it is */
+    if (from == dtype->typenum && PyTypeNum_ISNUMBER(from) && dtype->native &&
         PyArray_ISNOTSWAPPED(array)) {
         return Py_NewRef((PyObject *)array);
     }
-    PyArray_Descr *descr = NULL;
-    if (!PyArray_DescrConverter(dtype, &descr)) {
-        PyErr_Clear();
+    if (!(PyTypeNum_ISNUMBER(dtype->typenum) || dtype->typenum == NPY_BOOL)) {
         RETURN_FALLBACK;
     }
-    if (!(PyTypeNum_ISNUMBER(descr->type_num) || descr->type_num == NPY_BOOL)) {
-        Py_DECREF(descr);
-        RETURN_FALLBACK;
-    }
-    PyObject *out = PyArray_FromArray(array, descr, NPY_ARRAY_FORCECAST);
+    Py_INCREF((PyObject *)dtype->descr);
+    PyObject *out = PyArray_FromArray(array, dtype->descr, NPY_ARRAY_FORCECAST);
     if (out == NULL) {
         PyErr_Clear();
         RETURN_FALLBACK;

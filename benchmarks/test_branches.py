@@ -191,6 +191,12 @@ LARGE_CHECKS: dict[str, dict[str, object]] = {
     'must_be_sorted': {'must_be_sorted': True},
     'must_be_unique': {'must_be_unique': True},
     'must_be_in_range': {'must_be_in_range': [0, N]},
+    'must_be_finite must_be_in_range': {'must_be_finite': True, 'must_be_in_range': [0, N]},
+    'must_be_sorted strict must_be_unique': {
+        'must_be_sorted': {'strict': True},
+        'must_be_unique': True,
+    },
+    'must_be_finite dtype_out int': {'must_be_finite': True, 'dtype_out': int},
     'dtype_out float32': {'dtype_out': np.float32},
     'copy': {'copy': True},
     'to_list': {'to_list': True},
@@ -198,7 +204,64 @@ LARGE_CHECKS: dict[str, dict[str, object]] = {
 }
 for option, kwargs in LARGE_CHECKS.items():
     passes(f'validate_array {option}: 1e5 float64 array', pv.validate_array, LARGE, **kwargs)
-    passes(f'validate_array {option}: 1e5 int64 array', pv.validate_array, LARGE_INT, **kwargs)
+    if not option.startswith('must_be_finite '):
+        passes(f'validate_array {option}: 1e5 int64 array', pv.validate_array, LARGE_INT, **kwargs)
+passes(
+    'validate_array must_be_finite: strided 2-d array',
+    pv.validate_array,
+    POINTS[::2],
+    must_be_finite=True,
+)
+CROPPED = np.ones((300, 302, 3))[1:-1, 1:-1]
+passes('check_finite: cropped 3-d array', pv.check_finite, CROPPED)
+passes('check_finite: cropped 2-d array', pv.check_finite, CROPPED[..., 0])
+
+# The options of validate_array that are settled without an array, or without a second one.
+INT_ARRAY = np.array([1, 2, 3])
+WHOLE = np.array([1.0, 2.0, 3.0])
+passes(
+    'validate_array dtype_out float: int64 array', pv.validate_array, INT_ARRAY, dtype_out=float
+)
+passes('validate_array dtype_out int: int64 array', pv.validate_array, INT_ARRAY, dtype_out=int)
+passes(
+    'validate_array dtype_out int must_be_integer: array',
+    pv.validate_array,
+    WHOLE,
+    dtype_out=int,
+    must_be_integer=True,
+)
+passes(
+    'validate_array must_be_sorted to_tuple: tuple',
+    pv.validate_array,
+    VECTOR,
+    must_be_sorted=True,
+    to_tuple=True,
+)
+passes(
+    'validate_array must_have_dtype to_list: tuple',
+    pv.validate_array,
+    VECTOR,
+    must_have_dtype=np.floating,
+    to_list=True,
+)
+passes(
+    'validate_array must_have_ndim list: tuple', pv.validate_array, VECTOR, must_have_ndim=[1, 2]
+)
+passes(
+    'validate_array must_have_length list to_tuple: tuple',
+    pv.validate_array,
+    VECTOR,
+    must_have_length=[3, 6, 12],
+    to_tuple=True,
+)
+passes('validate_array: 32 int list', pv.validate_array, list(range(32)))
+passes('validate_array: 10000 int tuple', pv.validate_array, tuple(range(10_000)))
+passes(
+    'validate_array to_tuple: 32 float list',
+    pv.validate_array,
+    [float(i) for i in range(32)],
+    to_tuple=True,
+)
 
 # Each check of validate_array, on input that fails it.
 VIOLATIONS: dict[str, tuple[object, dict[str, object]]] = {
@@ -405,12 +468,14 @@ fails('check_shape: array of another shape', pv.check_shape, ARRAY, 2)
 fails('check_shape list of shapes: array of another shape', pv.check_shape, ARRAY, [(), (2,)])
 passes('check_ndim: array', pv.check_ndim, ARRAY, 1)
 passes('check_ndim sequence: 2-d array', pv.check_ndim, MATRIX, (1, 2))
+passes('check_ndim list: 2-d array', pv.check_ndim, MATRIX, [1, 2])
 passes('check_ndim: tuple', pv.check_ndim, VECTOR, 1)
 passes('check_ndim: float', pv.check_ndim, 1.5, 0)
 fails('check_ndim: array of another rank', pv.check_ndim, ARRAY, 2)
 fails('check_ndim sequence: array of another rank', pv.check_ndim, ARRAY, (0, 2))
 passes('check_length exact_length: tuple', pv.check_length, VECTOR, exact_length=3)
 passes('check_length exact_length sequence: tuple', pv.check_length, VECTOR, exact_length=(2, 3))
+passes('check_length exact_length list: tuple', pv.check_length, VECTOR, exact_length=[2, 3])
 passes('check_length min_length: tuple', pv.check_length, VECTOR, min_length=1)
 passes('check_length max_length: tuple', pv.check_length, VECTOR, max_length=5)
 passes('check_length min and max: array', pv.check_length, ARRAY, min_length=1, max_length=5)
@@ -646,6 +711,13 @@ passes(
 passes('validate_number must_be_in_range: float', pv.validate_number, 1.5, must_be_in_range=[0, 2])
 passes('validate_number must_be_real False: complex', pv.validate_number, 1j, must_be_real=False)
 passes('validate_number must_have_dtype: float', pv.validate_number, 1.5, must_have_dtype=float)
+passes('validate_number must_have_dtype: int', pv.validate_number, 2, must_have_dtype=int)
+passes(
+    'validate_number must_have_dtype: np.int64',
+    pv.validate_number,
+    np.int64(2),
+    must_have_dtype=int,
+)
 passes('validate_number to_list False: float', pv.validate_number, 1.5, to_list=False)
 passes('validate_number name: float', pv.validate_number, 1.5, name='radius')
 fails('validate_number: string', pv.validate_number, 'a')
