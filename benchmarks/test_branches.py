@@ -234,6 +234,20 @@ passes(
     must_be_integer=True,
 )
 passes(
+    'validate_array must_be_sorted to_tuple: tuple',
+    pv.validate_array,
+    VECTOR,
+    must_be_sorted=True,
+    to_tuple=True,
+)
+passes(
+    'validate_array must_have_dtype to_list: tuple',
+    pv.validate_array,
+    VECTOR,
+    must_have_dtype=np.floating,
+    to_list=True,
+)
+passes(
     'validate_array must_have_ndim list: tuple', pv.validate_array, VECTOR, must_have_ndim=[1, 2]
 )
 passes(
@@ -699,6 +713,13 @@ passes(
 passes('validate_number must_be_in_range: float', pv.validate_number, 1.5, must_be_in_range=[0, 2])
 passes('validate_number must_be_real False: complex', pv.validate_number, 1j, must_be_real=False)
 passes('validate_number must_have_dtype: float', pv.validate_number, 1.5, must_have_dtype=float)
+passes('validate_number must_have_dtype: int', pv.validate_number, 2, must_have_dtype=int)
+passes(
+    'validate_number must_have_dtype: np.int64',
+    pv.validate_number,
+    np.int64(2),
+    must_have_dtype=int,
+)
 passes('validate_number to_list False: float', pv.validate_number, 1.5, to_list=False)
 passes('validate_number name: float', pv.validate_number, 1.5, name='radius')
 fails('validate_number: string', pv.validate_number, 'a')

@@ -1018,6 +1018,106 @@ def test_abstract_dtype_out_agrees(pure):
                     assert {w[0] for w in fast[-1]} == {w[0] for w in slow[-1]}
 
 
+SORTED_SMALL = [
+    (0, 1), [0, 1], (0.0, 1.0), (1, 0), (1.0, 0.0), (1, 1), (1.0, 1.0), (0, 1.0), (0.5, 1),
+    (float('nan'), 1.0), (0.0, float('nan')), (float('-inf'), float('inf')), (-0.0, 0.0),
+    (0.0, -0.0), (1, 2, 3), (3, 2, 1), (1, 2, 2), (1.0, 3.0, 2.0), (5,), [5.0], 5, 5.0,
+    (2**53, 2**53 + 1), (2**62, 2**62 + 1), (-(2**63), 2**63 - 1), (2**31, 2**31 + 1),
+    (0, 2**63), (0, 2**70), (True, False), (0, True), (DEFAULT_INT(0), 1), (DEFAULT_INT(1), 0),
+    DEFAULT_INT(5), tuple(range(16)), tuple(range(15, -1, -1)), tuple(range(17)),
+]  # fmt: skip
+SORTED_SPECS = [
+    True, {'strict': True}, {'ascending': False}, {'ascending': False, 'strict': True},
+    {'axis': 0}, {'axis': -1}, {'axis': None}, {'axis': 1}, {'strict': 1}, {'bogus': True}, {},
+]  # fmt: skip
+SMALL_DTYPES = [
+    None, int, float, np.integer, np.floating, (np.integer, np.floating), [float, int],
+    np.number, DEFAULT_INT, np.float64, 'float64', 'int64', np.dtype('f8'), bool, 'bogus',
+]  # fmt: skip
+
+
+EXTRAS = [{}, {'dtype_out': float}, {'dtype_out': int}, {'must_be_in_range': [0, 5]}]
+
+
+@pytest.mark.parametrize('value', SORTED_SMALL, ids=repr)
+@pytest.mark.parametrize('output', [{'to_list': True}, {'to_tuple': True}])
+def test_small_input_sorted_and_dtype_agree(value, output, pure):
+    for must_be_sorted in (None, *SORTED_SPECS):
+        for must_have_dtype in SMALL_DTYPES:
+            for extra in EXTRAS:
+                kwargs = {'must_be_sorted': must_be_sorted, 'must_have_dtype': must_have_dtype}
+                assert_identical(
+                    pyvista_validation.validate_array, pure.validate_array, value,
+                    **kwargs, **extra, **output,
+                )  # fmt: skip
+
+
+@pytest.mark.parametrize('value', SORTED_SMALL, ids=repr)
+def test_small_input_families_sorted_and_dtype_agree(value, pure):
+    fast, slow = pyvista_validation.validate_data_range, pure.validate_data_range
+    for kwargs in ({}, {'to_list': True}, {'dtype_out': float}, {'must_have_dtype': np.floating}):
+        assert_identical(fast, slow, value, **kwargs)
+    for must_have_dtype in (int, float, np.number):
+        for extra in ({}, {'must_be_in_range': [1, float('inf')]}, {'must_be_sorted': True}):
+            assert_identical(
+                pyvista_validation.validate_number, pure.validate_number, value,
+                must_have_dtype=must_have_dtype, **extra,
+            )  # fmt: skip
+
+
+INTEGER_SCALARS = [
+    np.int8, np.int16, np.int32, np.int64, np.intc, np.longlong, np.intp, np.uint8, np.uint32,
+    np.uint64, np.bool_, DEFAULT_INT,
+]  # fmt: skip
+
+
+class DefaultIntSubclass(DEFAULT_INT):
+    """A subclass of the default integer scalar, which the small-input path leaves to NumPy."""
+
+
+SCALAR_OPTIONS = [
+    {}, {'to_list': True}, {'to_tuple': True}, {'dtype_out': float},
+    {'dtype_out': int, 'must_be_integer': True}, {'must_be_in_range': [0, 5]},
+    {'must_be_in_range': np.array([0, 5]), 'to_list': True},
+    {'must_have_dtype': int, 'to_list': True}, {'must_be_sorted': True, 'to_tuple': True},
+    {'must_have_length': np.int64(3), 'to_tuple': True}, {'must_be_finite': True},
+    {'dtype_out': float, 'to_tuple': True}, {'must_be_nonnegative': True, 'to_list': True},
+]  # fmt: skip
+SCALAR_CHECKS = [
+    'check_finite',
+    'check_nonnegative',
+    'check_integer',
+    'check_real',
+    'check_sorted',
+]
+
+
+@pytest.mark.parametrize(
+    'scalar', [*INTEGER_SCALARS, DefaultIntSubclass], ids=lambda t: t.__name__
+)
+def test_integer_scalar_input_agrees(scalar, pure):
+    one = scalar(1)
+    values = [
+        scalar(2), scalar(0), (one, scalar(2), scalar(3)), (one, 2, 3), [scalar(3), 2, 1],
+        (one, 2.5, 3), (one, np.float64(2.0), 3), (scalar(0), 1), [scalar(2)], (one, True, 3),
+        (one, 2**63, 3), (one, 2**70, 3), (one, None, 3), [one] * 16, [one] * 17,
+    ]  # fmt: skip
+    if np.dtype(scalar).kind == 'i':
+        limits = np.iinfo(scalar)
+        values += [scalar(-1), (scalar(-1), 0, 1), scalar(limits.max), scalar(limits.min)]
+    for value in values:
+        for name, _ in [('validate_array', {}), *FAMILIES]:
+            fast, slow = getattr(pyvista_validation, name), getattr(pure, name)
+            accepted = inspect.signature(slow).parameters
+            for kwargs in SCALAR_OPTIONS:
+                if all(key in accepted for key in kwargs):
+                    assert_identical(fast, slow, value, **kwargs)
+        for name in SCALAR_CHECKS:
+            assert_identical(getattr(pyvista_validation, name), getattr(pure, name), value)
+        assert_identical(pyvista_validation.check_range, pure.check_range, value, [0, 5])
+        assert_identical(pyvista_validation.check_greater_than, pure.check_greater_than, value, 0)
+
+
 RANGES = [
     [0.0, 100.0], [0, 100], [1, 50], [1.0, 50.0], [1, 50.0], [0.0, np.inf], [-np.inf, 100.0],
     [-np.inf, np.inf], [0, 2**63 - 1], [0, 2**64 - 1], [-(2**63), 0], [0.5, 50.5], [0, 255],
@@ -1146,6 +1246,43 @@ def test_value_checks_agree_on_strided_arrays(dtype, shape, pure):
             name = rng.choice(['check_finite', 'check_nonnegative', 'check_integer'])
             assert_identical(getattr(pyvista_validation, name), getattr(pure, name), view)
             assert_identical(pyvista_validation.check_range, pure.check_range, view, [1, 50])
+
+
+AXES_VECTORS = [
+    [1, 0, 0], (0, 1, 0), [0.0, 0.0, 1.0], (DEFAULT_INT(0), 0, 1), (np.float64(0.0), 1.0, 0.0),
+    (1, 0.0, 0), [0, 2.5, 0], [0, 0, -1], [0, 0, 0], [1, 1, 0], (1.0, float('nan'), 0.0),
+    (float('inf'), 0.0, 0.0), (2**62, 0, 0), (2**63, 0, 0), (2**70, 0, 0), (True, 0, 0), [1, 0],
+    [[0, 1, 0]], (np.float32(1.0), 0.0, 0.0), np.array([1.0, 0.0, 0.0]), np.array([0, 1, 0]),
+    np.array([0.0, 0.0, 1.0], dtype='>f8'), np.array([0.0, 9.0, 0.0, 9.0, 1.0])[::2],
+    np.array([[0.0], [0.0], [1.0]]), np.array([0, 0, 1], dtype=np.uint8), 'x', None,
+]  # fmt: skip
+
+
+@pytest.mark.parametrize('first', AXES_VECTORS, ids=repr)
+def test_validate_axes_agrees_on_separate_vectors(first, pure):
+    fast, slow = pyvista_validation.validate_axes, pure.validate_axes
+    loose = {'normalize': False, 'must_be_orthogonal': False, 'must_have_orientation': None}
+    for second in AXES_VECTORS:
+        for kwargs in ({}, {'normalize': False}, {'must_have_orientation': 'left'}):
+            assert_identical(fast, slow, first, second, **kwargs)
+        for third in ([0, 0, 1], (0.0, 0.0, -1.0), np.array([0, 0, 1])):
+            for kwargs in ({}, loose):
+                assert_identical(fast, slow, first, second, third, **kwargs)
+
+
+@pytest.mark.parametrize('dtype', ['f8', 'f4', 'i8', '>f8', 'i1', 'g'])
+def test_matrix_layouts_agree(dtype, pure):
+    rotation = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]], dtype=dtype)
+    packed_rows = np.zeros(3, dtype=[('pad', 'u1'), ('row', dtype, 3)])
+    packed_rows['row'] = rotation
+    matrices = [
+        rotation, np.asfortranarray(rotation), rotation[::-1], rotation.T, read_only(rotation),
+        packed_rows['row'],
+    ]  # fmt: skip
+    for matrix in matrices:
+        assert_same(pyvista_validation.validate_rotation, pure.validate_rotation, matrix)
+        assert_same(pyvista_validation.validate_axes, pure.validate_axes, matrix)
+        assert_same(pyvista_validation.validate_axes, pure.validate_axes, matrix, normalize=False)
 
 
 @pytest.mark.parametrize(

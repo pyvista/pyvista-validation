@@ -209,7 +209,8 @@ static PyObject *cast_out(PyObject *input, PyArrayObject *array, const out_dtype
 /* validate_array of small input as a list, tuple or number, without an array: a new
  * reference, NULL with no error set for a call that goes through NumPy instead, or NULL
  * with the error set when memory runs out. */
-static PyObject *small_core(PyObject *const *a, small *s, values_spec *spec, int as_tuple)
+static PyObject *small_core(PyObject *const *a, small *s, values_spec *spec, int as_tuple,
+                            int sorted_)
 {
     /* Only `float` and `int` are converted here, and only as NumPy defines the conversion */
     PyObject *dtype_out = GIVEN(a[A_DTYPE_OUT]) ? a[A_DTYPE_OUT] : NULL;
@@ -217,6 +218,18 @@ static PyObject *small_core(PyObject *const *a, small *s, values_spec *spec, int
     int to_int = dtype_out == (PyObject *)&PyLong_Type;
     if (dtype_out != NULL && !to_float && !to_int) {
         return NULL;
+    }
+    if (GIVEN(a[A_DTYPE])) {
+        /* The dtype of the array NumPy makes, which holds wide ints where the default is narrow */
+        if (s->integer && default_int_is_narrow) {
+            return NULL;
+        }
+        PyArray_Descr *descr = PyArray_DescrFromType(s->integer ? default_int : NPY_DOUBLE);
+        int match = subdtype_ok(descr, a[A_DTYPE]);
+        Py_DECREF((PyObject *)descr);
+        if (match != 1) {
+            return NULL;
+        }
     }
 
     if (GIVEN(a[A_SHAPE]) && dims_ok(&s->n, s->ndim, a[A_SHAPE]) != 1) {
@@ -262,6 +275,21 @@ static PyObject *small_core(PyObject *const *a, small *s, values_spec *spec, int
     if ((spec->nonnegative || spec->finite || spec->integer || spec->low_set) &&
         !(s->integer ? check_int64(s->i, s->n, 1, spec) : check_double(s->d, s->n, 1, spec))) {
         return NULL;
+    }
+    /* A number is sorted under True; its dict, and a named axis, go through NumPy */
+    if (sorted_ && s->ndim == 0 && !PyBool_Check(a[A_SORTED])) {
+        return NULL;
+    }
+    if (sorted_ && s->ndim == 1) {
+        int ascending, strict;
+        PyObject *axis;
+        if (!read_sorted_spec(a[A_SORTED], &ascending, &strict, &axis) || axis != NULL) {
+            return NULL;
+        }
+        int mode = ascending ? (strict ? 1 : 0) : (strict ? 3 : 2);
+        if (!(s->integer ? sorted_int64(s->i, s->n, 1, mode) : sorted_double(s->d, s->n, 1, mode))) {
+            return NULL;
+        }
     }
 
     int integer = s->integer;
@@ -326,9 +354,9 @@ static PyObject *array_core(PyObject *const *a)
     values_spec spec = {nonnegative, finite, integer, 0, 0};
     small s;
     int is_small = read_small(a[A_ARR], &s);
-    if (is_small && (to_tuple_ || to_list_) && !sorted_ && !unique && !GIVEN(a[A_DTYPE])) {
+    if (is_small && (to_tuple_ || to_list_) && !unique) {
         small scratch = s;
-        PyObject *direct = small_core(a, &scratch, &spec, to_tuple_);
+        PyObject *direct = small_core(a, &scratch, &spec, to_tuple_, sorted_);
         if (direct != NULL || PyErr_Occurred()) {
             return direct;
         }
@@ -1130,6 +1158,15 @@ static double dot3(const double *a, const double *b)
 /* The values of a real array as doubles, in C order. 0 when there are not `count` of them. */
 static int read_doubles(PyObject *array, double *out, int count)
 {
+    if (PyArray_TYPE((PyArrayObject *)array) == NPY_DOUBLE &&
+        PyArray_ISCARRAY_RO((PyArrayObject *)array)) {
+        /* The doubles themselves, in C order */
+        int ok = PyArray_SIZE((PyArrayObject *)array) == count;
+        if (ok) {
+            memcpy(out, PyArray_DATA((PyArrayObject *)array), count * sizeof(double));
+        }
+        return ok;
+    }
     PyObject *doubles = PyArray_FromArray((PyArrayObject *)array, PyArray_DescrFromType(NPY_DOUBLE),
                                           NPY_ARRAY_CARRAY_RO | NPY_ARRAY_FORCECAST);
     if (doubles == NULL) {
@@ -1204,6 +1241,12 @@ static PyObject *fast_validate_axes(PyObject *const *args, Py_ssize_t nargs, PyO
         }
         double *vectors = (double *)PyArray_DATA((PyArrayObject *)axes_array);
         for (Py_ssize_t i = 0; i < nargs; i++) {
+            small s;
+            if (read_small(args[i], &s) && s.ndim == 1 && s.n == 3) {
+                /* Three numbers are the row validate_array3 makes of them */
+                memcpy(vectors + 3 * i, s.d, 3 * sizeof(double));
+                continue;
+            }
             PyObject *b[A_COUNT] = {NULL};
             b[A_ARR] = args[i];
             b[A_SHAPE] = spec.three_shapes[1];

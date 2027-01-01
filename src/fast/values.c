@@ -1032,7 +1032,8 @@ static int read_sorted_spec(PyObject *spec, int *ascending, int *strict, PyObjec
 
 #define SMALL 16
 
-/* A float, NumPy float64 or int, or a flat tuple or list of them, read without an array. */
+/* A float, NumPy float64, int or NumPy default integer, or a flat tuple or list of them, read
+ * without an array. */
 typedef struct {
     npy_intp n;         /* how many elements */
     int ndim;           /* 0 for a number, 1 for a sequence */
@@ -1044,6 +1045,8 @@ typedef struct {
 /* The type NumPy gives an array of Python ints and whether it is 32 bits wide, set once at
  * import. */
 static int default_int, default_int_is_narrow;
+/* The NumPy scalar type of that array. */
+static PyTypeObject *default_int_scalar;
 
 /* Ask NumPy for the type of an array of Python ints. */
 static int find_default_int(void)
@@ -1056,11 +1059,14 @@ static int find_default_int(void)
     }
     default_int = PyArray_TYPE((PyArrayObject *)array);
     default_int_is_narrow = PyArray_ITEMSIZE((PyArrayObject *)array) == 4;
+    default_int_scalar = PyArray_DESCR((PyArrayObject *)array)->typeobj;
+    Py_INCREF((PyObject *)default_int_scalar);
     Py_DECREF(array);
     return 0;
 }
 
-/* Read one element. 0 for anything but a float, a NumPy float64 or an int that fits int64. */
+/* Read one element. 0 for anything but a float, a NumPy float64, an int that fits int64 or a
+ * NumPy integer of the default type. */
 static int read_small_item(PyObject *item, small *s, npy_intp k)
 {
     if (PyFloat_CheckExact(item) || Py_TYPE(item) == &PyDoubleArrType_Type) {
@@ -1068,12 +1074,13 @@ static int read_small_item(PyObject *item, small *s, npy_intp k)
         s->integer = 0;
         return 1;
     }
-    if (!PyLong_CheckExact(item)) {
+    if (!PyLong_CheckExact(item) && Py_TYPE(item) != default_int_scalar) {
         return 0;
     }
     int overflow;
     long long value = PyLong_AsLongLongAndOverflow(item, &overflow);
-    if (overflow != 0) {
+    if (overflow != 0 || (value == -1 && PyErr_Occurred())) {
+        PyErr_Clear();
         return 0;
     }
     s->i[k] = value;
