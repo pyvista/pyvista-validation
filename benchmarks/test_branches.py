@@ -310,6 +310,11 @@ passes(
     pv.check_unique,
     np.random.default_rng(0).permutation(N),
 )
+passes(
+    'check_unique: 1e5 shuffled float64 array',
+    pv.check_unique,
+    np.random.default_rng(0).permutation(N).astype(float),
+)
 passes('check_unique name: tuple', pv.check_unique, VECTOR, name='ids')
 fails('check_unique: tuple with a duplicate', pv.check_unique, (1.0, 2.0, 1.0))
 fails('check_unique: array with a duplicate', pv.check_unique, np.array([1.0, 2.0, 1.0]))

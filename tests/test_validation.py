@@ -2876,3 +2876,31 @@ def test_integer_dtype_out_checks_arrays_of_any_size():
 def test_empty_nested_sequence_as_a_list():
     assert validate_array([[]], to_list=True) == [[]]
     assert validate_array([[]], dtype_out=int).shape == (1, 0)
+
+
+@pytest.mark.parametrize('value', [np.nan, np.inf, -np.inf])
+@pytest.mark.parametrize(
+    'check',
+    [
+        {'must_be_nonnegative': True},
+        {'must_be_in_range': [0, 1]},
+        {'must_be_integer': True},
+        {'must_be_nonnegative': True, 'must_be_in_range': [0, 1], 'must_be_integer': True},
+    ],
+)
+def test_non_finite_values_are_reported_as_non_finite(value, check):
+    match = 'x must have finite values.'
+    with pytest.raises(ValueError, match=match):
+        validate_number(value, must_be_finite=True, name='x', **check)
+    with pytest.raises(ValueError, match=match):
+        validate_array([1.0, value], must_be_finite=True, name='x', **check)
+    with pytest.raises(ValueError, match=match):
+        validate_array(
+            np.array([value, 0.5]), must_be_finite=True, to_tuple=True, name='x', **check
+        )
+
+
+def test_nan_without_the_finite_check_is_reported_by_the_failing_check():
+    match = 'x values must all be greater than or equal to 0.'
+    with pytest.raises(ValueError, match=match):
+        validate_number(np.nan, must_be_nonnegative=True, must_be_finite=False, name='x')

@@ -748,6 +748,45 @@ static int sorted_ok(PyArrayObject *array, int ascending, int strict, PyObject *
 
 /* ---- Unique ----------------------------------------------------------------------------- */
 
+/* Whether `n` contiguous integers of `typenum` are all different, by marking each in a bitmap
+ * over their range: 1, 0, or -1 when the range is too wide for one. */
+static int unique_in_bitmap(const char *data, npy_intp n, int typenum, size_t itemsize)
+{
+    /* Flipping the sign bit orders signed values as unsigned ones */
+    npy_uint64 flip = PyTypeNum_ISSIGNED(typenum) ? (npy_uint64)1 << (8 * itemsize - 1) : 0;
+    npy_uint64 low = NPY_MAX_UINT64, high = 0;
+#define KEY(type, k) ((npy_uint64)((const type *)data)[k] ^ flip)
+#define EACH(body)                                              \
+    switch (itemsize) {                                         \
+        case 1: { for (npy_intp k = 0; k < n; k++) { npy_uint64 x = KEY(npy_uint8, k); body } } break;  \
+        case 2: { for (npy_intp k = 0; k < n; k++) { npy_uint64 x = KEY(npy_uint16, k); body } } break; \
+        case 4: { for (npy_intp k = 0; k < n; k++) { npy_uint64 x = KEY(npy_uint32, k); body } } break; \
+        case 8: { for (npy_intp k = 0; k < n; k++) { npy_uint64 x = KEY(npy_uint64, k); body } } break; \
+        default: return -1;                                     \
+    }
+    EACH(low = x < low ? x : low; high = x > high ? x : high;)
+    npy_uint64 span = high - low;
+    /* More elements than values between the extremes cannot all differ */
+    if (span < (npy_uint64)n - 1) {
+        return 0;
+    }
+    if (span >= (npy_uint64)n * 64) {
+        return -1;
+    }
+    unsigned char *seen = PyMem_Calloc((size_t)(span / 8) + 1, 1);
+    if (seen == NULL) {
+        return -1;
+    }
+    int unique = 1;
+    EACH(npy_uint64 at = x - low; unsigned char bit = (unsigned char)(1u << (at & 7));
+         if (seen[at >> 3] & bit) { unique = 0; break; }
+         seen[at >> 3] |= bit;)
+#undef EACH
+#undef KEY
+    PyMem_Free(seen);
+    return unique;
+}
+
 /* check_unique: whether no two elements are equal, NaN equal to NaN with `equal_nan`. 1, 0,
  * or -1 to fall back. */
 static int unique_ok(PyArrayObject *array, int equal_nan)
@@ -764,11 +803,31 @@ static int unique_ok(PyArrayObject *array, int equal_nan)
     if (sorted_ok(array, 1, 1, Py_None) == 1 || sorted_ok(array, 0, 1, Py_None) == 1) {
         return 1;
     }
-    /* A sorted copy puts equal elements side by side, with every NaN at the end */
+    size_t width = (size_t)PyArray_ITEMSIZE(array);
+    int marks = PyTypeNum_ISINTEGER(typenum);
+    if (marks && PyArray_ISCARRAY_RO(array)) {
+        int different = unique_in_bitmap(PyArray_BYTES(array), n, typenum, width);
+        if (different >= 0) {
+            return different;
+        }
+        marks = 0;
+    }
     PyObject *sorted = PyArray_Flatten(array, NPY_CORDER);
-    if (sorted == NULL || PyArray_Sort((PyArrayObject *)sorted, 0, NPY_QUICKSORT) < 0) {
+    if (sorted == NULL) {
         PyErr_Clear();
-        Py_XDECREF(sorted);
+        return -1;
+    }
+    if (marks) {
+        int different = unique_in_bitmap(PyArray_BYTES((PyArrayObject *)sorted), n, typenum, width);
+        if (different >= 0) {
+            Py_DECREF(sorted);
+            return different;
+        }
+    }
+    /* Sorting puts equal elements side by side, with every NaN at the end */
+    if (PyArray_Sort((PyArrayObject *)sorted, 0, NPY_QUICKSORT) < 0) {
+        PyErr_Clear();
+        Py_DECREF(sorted);
         return -1;
     }
     const char *p = PyArray_BYTES((PyArrayObject *)sorted);
