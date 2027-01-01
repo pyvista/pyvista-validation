@@ -257,6 +257,14 @@ passes(
     must_have_length=[3, 6, 12],
     to_tuple=True,
 )
+passes('validate_array: 32 int list', pv.validate_array, list(range(32)))
+passes('validate_array: 10000 int tuple', pv.validate_array, tuple(range(10_000)))
+passes(
+    'validate_array to_tuple: 32 float list',
+    pv.validate_array,
+    [float(i) for i in range(32)],
+    to_tuple=True,
+)
 
 # Each check of validate_array, on input that fails it.
 VIOLATIONS: dict[str, tuple[object, dict[str, object]]] = {

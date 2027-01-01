@@ -87,6 +87,68 @@ static PyObject *small_array(const small *s)
     return array;
 }
 
+/* Whether a list or tuple item is a float or a NumPy float64. */
+static inline int float_item(PyObject *item)
+{
+    return PyFloat_CheckExact(item) || Py_TYPE(item) == &PyDoubleArrType_Type;
+}
+
+/* The array NumPy makes of a flat list or tuple of floats and ints that is longer than small
+ * input: a new reference, or NULL with no error set for anything else. */
+static PyObject *flat_array(PyObject *obj)
+{
+    int is_tuple = PyTuple_CheckExact(obj);
+    if (!is_tuple && !PyList_CheckExact(obj)) {
+        return NULL;
+    }
+    npy_intp n = is_tuple ? PyTuple_Size(obj) : PyList_Size(obj);
+    if (n <= SMALL) {
+        return NULL;
+    }
+    /* One float makes the array float64, as NumPy types it */
+    int integer = 1;
+    for (npy_intp k = 0; k < n; k++) {
+        PyObject *item = is_tuple ? PyTuple_GetItem(obj, k) : PyList_GetItem(obj, k);
+        if (float_item(item)) {
+            integer = 0;
+        }
+        else if (!PyLong_CheckExact(item)) {
+            return NULL;
+        }
+    }
+    PyObject *array = PyArray_SimpleNew(1, &n, integer ? default_int : NPY_DOUBLE);
+    if (array == NULL) {
+        PyErr_Clear();
+        return NULL;
+    }
+    void *data = PyArray_DATA((PyArrayObject *)array);
+    for (npy_intp k = 0; k < n; k++) {
+        PyObject *item = is_tuple ? PyTuple_GetItem(obj, k) : PyList_GetItem(obj, k);
+        if (!integer && float_item(item)) {
+            ((npy_double *)data)[k] = PyFloat_AsDouble(item);
+            continue;
+        }
+        int overflow;
+        long long value = PyLong_AsLongLongAndOverflow(item, &overflow);
+        /* NumPy widens the array, or leaves int64, for an int beyond the default integer */
+        if (overflow != 0 ||
+            (integer && default_int_is_narrow && (value < NPY_MIN_INT32 || value > NPY_MAX_INT32))) {
+            Py_DECREF(array);
+            return NULL;
+        }
+        if (!integer) {
+            ((npy_double *)data)[k] = (npy_double)value;
+        }
+        else if (default_int_is_narrow) {
+            ((npy_int32 *)data)[k] = (npy_int32)value;
+        }
+        else {
+            ((npy_int64 *)data)[k] = value;
+        }
+    }
+    return array;
+}
+
 /* must_be_in_range and the bound flags, added to `spec`. 0 to fall back. */
 static int read_range(PyObject *const *a, values_spec *spec)
 {
@@ -362,7 +424,7 @@ static PyObject *array_core(PyObject *const *a)
         }
     }
 
-    PyObject *out = is_small ? small_array(&s) : NULL;
+    PyObject *out = is_small ? small_array(&s) : flat_array(a[A_ARR]);
     if (out == NULL) {
         out = as_array(a[A_ARR], as_any, copy);
     }

@@ -1118,6 +1118,46 @@ def test_integer_scalar_input_agrees(scalar, pure):
         assert_identical(pyvista_validation.check_greater_than, pure.check_greater_than, value, 0)
 
 
+def long_sequences():
+    """Return flat sequences longer than small input, and ones that only look flat."""
+    big = 2**70
+    floats = [float(i) for i in range(20)]
+    ints = list(range(20))
+    tails = [
+        5, 2.5, big, -big, 2**63, 2**63 - 1, -(2**63), -(2**63) - 1, 2**31, -(2**31) - 1,
+        float('nan'), float('inf'), -0.0, 1e300, True, None, 'a', np.float64(3.5), np.float32(3),
+        DEFAULT_INT(3), np.int8(3), np.uint64(3), FloatSubclass(3.0), [1], (1.0,), np.array(1), 1j,
+        2**53 + 1,
+    ]  # fmt: skip
+    sequences = [floats, ints, floats[::-1], [0.5] * 17, [7] * 17, [True] * 17, [floats, floats]]
+    sequences += [[np.float64(x) for x in floats], [float('nan')] * 18, list(range(1000))]
+    for tail in tails:
+        sequences += [[*floats, tail], [*ints, tail], [tail, *ints], [tail, *floats]]
+    return [*sequences, *map(tuple, sequences)]
+
+
+@pytest.mark.parametrize(
+    'kwargs',
+    [
+        {}, {'to_list': True}, {'to_tuple': True}, {'dtype_out': float}, {'dtype_out': int},
+        {'dtype_out': float, 'to_tuple': True}, {'dtype_out': int, 'to_list': True},
+        {'must_be_integer': True}, {'must_be_finite': True, 'must_be_sorted': True},
+        {'must_have_dtype': int}, {'must_have_dtype': np.floating, 'to_tuple': True},
+        {'copy': True}, {'as_any': False}, {'must_be_in_range': [0, 2**62], 'to_list': True},
+        {'dtype_out': np.uint64}, {'dtype_out': np.int32, 'to_tuple': True},
+    ],
+    ids=repr,
+)  # fmt: skip
+def test_long_flat_sequence_agrees(kwargs, pure):
+    for sequence in long_sequences():
+        assert_identical(
+            pyvista_validation.validate_array, pure.validate_array, sequence, **kwargs
+        )
+        assert_identical(
+            pyvista_validation.validate_arrayN, pure.validate_arrayN, sequence, **kwargs
+        )
+
+
 RANGES = [
     [0.0, 100.0], [0, 100], [1, 50], [1.0, 50.0], [1, 50.0], [0.0, np.inf], [-np.inf, 100.0],
     [-np.inf, np.inf], [0, 2**63 - 1], [0, 2**64 - 1], [-(2**63), 0], [0.5, 50.5], [0, 255],
