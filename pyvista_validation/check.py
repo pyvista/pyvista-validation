@@ -314,7 +314,8 @@ def check_sorted(
 
     # Compare a view of the array along the axis with a view offset by one element. NumPy
     # orders text arrays too, but its stubs type the comparison per dtype family.
-    moved = cast('npt.NDArray[_Scalar]', np.moveaxis(array_, axis, -1))
+    last = type(axis) is int and (axis == -1 or array_.ndim == 1)
+    moved = cast('npt.NDArray[_Scalar]', array_ if last else np.moveaxis(array_, axis, -1))
     first_item = moved[..., :-1]
     second_item = moved[..., 1:]
 
@@ -338,6 +339,10 @@ def check_sorted(
         )
         raise ValueError(msg)
     return array
+
+
+# The array size from which testing for strict order costs little next to sorting.
+_MIN_SIZE_TO_TEST_ORDER = 4096
 
 
 def check_unique(
@@ -387,6 +392,15 @@ def check_unique(
     array_: npt.NDArray[_AnyDType] = (
         array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
     )
+    # Strictly increasing numbers are all different and hold no NaN
+    if (
+        array_.size >= _MIN_SIZE_TO_TEST_ORDER
+        and type(array_) is np.ndarray
+        and array_.dtype.kind in 'iuf'
+    ):
+        flat = cast('npt.NDArray[_Real]', array_.reshape(-1))
+        if (flat[1:] > flat[:-1]).all():
+            return array
     ordered = np.sort(array_, axis=None)
     duplicated = bool(np.any(ordered[1:] == ordered[:-1]))
     if not duplicated and equal_nan and ordered.dtype.kind in 'fc':
@@ -491,6 +505,9 @@ def check_integer(
     array_ = array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
     if strict:
         check_subdtype(array_, np.integer, name=name)
+    elif array_.dtype.kind in 'iu' and type(array_) is np.ndarray:
+        # An integer array holds whole numbers
+        pass
     elif not np.array_equal(array_, np.floor(array_)):
         msg = f'{name} must have integer-like values.'
         raise ValueError(msg)
@@ -538,6 +555,9 @@ def check_nonnegative(array: _ArrayT, /, *, name: str = 'Array') -> _ArrayT:
 def _validate_real_value(scalar: float | _Scalar, name: str = 'Value') -> npt.NDArray[_Scalar]:
     """Cast a real scalar to a 0-D array, raising if it is not a real number."""
     valid_scalar: npt.NDArray[_Scalar] = _cast_to_numpy(scalar)
+    if type(scalar) is float or _is_int64(scalar):
+        # A Python number NumPy reads as float64 or a signed integer is a real 0-D array
+        return valid_scalar
     check_shape(valid_scalar, (), name=name)
     check_real(valid_scalar, name=name)
     return valid_scalar
@@ -596,9 +616,13 @@ def check_greater_than(
     """
     array_ = array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
     valid_value = _validate_real_value(value)
-    if strict and not np.all(array_ > valid_value):
-        msg = f'{name} values must all be greater than {value}.'
-        raise ValueError(msg)
+    if strict:
+        if not np.all(array_ > valid_value):
+            msg = f'{name} values must all be greater than {value}.'
+            raise ValueError(msg)
+        if array_.dtype.kind != 'O':
+            # Numbers that pass the strict comparison pass the inclusive one
+            return array
     if not np.all(array_ >= valid_value):
         msg = f'{name} values must all be greater than or equal to {value}.'
         raise ValueError(msg)
@@ -659,9 +683,13 @@ def check_less_than(
     """
     array_ = array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
     valid_value = _validate_real_value(value)
-    if strict and not np.all(array_ < valid_value):
-        msg = f'{name} values must all be less than {value}.'
-        raise ValueError(msg)
+    if strict:
+        if not np.all(array_ < valid_value):
+            msg = f'{name} values must all be less than {value}.'
+            raise ValueError(msg)
+        if array_.dtype.kind != 'O':
+            # Numbers that pass the strict comparison pass the inclusive one
+            return array
     if not np.all(array_ <= valid_value):
         msg = f'{name} values must all be less than or equal to {value}.'
         raise ValueError(msg)
@@ -799,12 +827,6 @@ def check_shape(
            [0., 0., 1.]])
 
     """
-
-    def _shape_is_allowed(a: _Shape, b: _Shape) -> bool:
-        # a: array's actual shape
-        # b: allowed shape (may have -1)
-        return len(a) == len(b) and all(map(lambda x, y: True if x == y else y == -1, a, b))
-
     if not isinstance(shape, list):
         shape = [shape]
 
@@ -892,18 +914,21 @@ def check_ndim(
     1
 
     """
-    ndim_ = np.atleast_1d(_cast_to_numpy(ndim))
-    array_ndim = _cast_to_numpy(array).ndim
-    if array_ndim not in ndim_:
-        check_ndim(ndim, [0, 1], name='ndim')
-        check_integer(ndim_, strict=True, name='ndim')
-        expected = f'{ndim}' if len(ndim_) == 1 else f'one of {ndim}'
-        msg = (
-            f'{name} has the incorrect number of dimensions. '
-            f'Got {array_ndim}, expected {expected}.'
-        )
-        raise ValueError(msg)
-    return array
+    if _is_int64(ndim):
+        array_ndim = _cast_to_numpy(array).ndim
+        if array_ndim == ndim:
+            return array
+        ndim_ = np.atleast_1d(_cast_to_numpy(ndim))
+    else:
+        ndim_ = np.atleast_1d(_cast_to_numpy(ndim))
+        array_ndim = _cast_to_numpy(array).ndim
+        if array_ndim in ndim_:
+            return array
+    check_ndim(ndim, [0, 1], name='ndim')
+    check_integer(ndim_, strict=True, name='ndim')
+    expected = f'{ndim}' if len(ndim_) == 1 else f'one of {ndim}'
+    msg = f'{name} has the incorrect number of dimensions. Got {array_ndim}, expected {expected}.'
+    raise ValueError(msg)
 
 
 # fmt: off
@@ -1468,8 +1493,12 @@ def check_length(
         check_shape(cast('_ArrayLikeOrScalar', sized), shape=(-1))
     array_len = len(cast('Sized', sized))
     if exact_length is not None:
-        check_integer(exact_length, name="'exact_length'")
-        if array_len not in np.atleast_1d(_cast_to_numpy(exact_length)):
+        if _is_int64(exact_length):
+            differs = array_len != exact_length
+        else:
+            check_integer(exact_length, name="'exact_length'")
+            differs = array_len not in np.atleast_1d(_cast_to_numpy(exact_length))
+        if differs:
             msg = (
                 f'{name} must have a length equal to any of: {exact_length}. '
                 f'Got length {array_len} instead.'
@@ -1490,6 +1519,16 @@ def check_length(
     return sized_input
 
 
+def _shape_is_allowed(a: _Shape, b: _Shape) -> bool:
+    """Return whether an array's shape matches an allowed shape, where -1 is any size."""
+    return len(a) == len(b) and all(map(lambda x, y: True if x == y else y == -1, a, b))
+
+
+def _is_valid_dim(d: object) -> bool:
+    """Return whether an object is an integer that a shape allows for a dimension."""
+    return isinstance(d, int) and d >= -1
+
+
 def _validate_shape_value(shape: _ShapeLike | None) -> _Shape:
     """Validate shape-like input and return its tuple representation."""
     if shape is None:
@@ -1500,9 +1539,6 @@ def _validate_shape_value(shape: _ShapeLike | None) -> _Shape:
         raise TypeError(msg)
     if shape in [(), (-1,), (1,), (3,), (2,), (1, 3), (-1, 3)]:
         return shape
-
-    def _is_valid_dim(d: object) -> bool:
-        return isinstance(d, int) and d >= -1
 
     if _is_valid_dim(shape):
         return (cast('int', shape),)
@@ -1519,6 +1555,11 @@ def _validate_shape_value(shape: _ShapeLike | None) -> _Shape:
     check_greater_than(shape, -1, name='Shape', strict=False)
     msg = 'This line should not be reachable.'  # pragma: no cover
     raise RuntimeError(msg)  # pragma: no cover
+
+
+def _is_int64(obj: object, /) -> bool:
+    """Return whether an object is a Python ``int`` that a signed 64-bit integer holds."""
+    return type(obj) is int and -(2**63) <= obj < 2**63
 
 
 def _union_members(classinfo: _ClassInfo, /) -> tuple[type[object], ...]:
