@@ -12,6 +12,7 @@ from typing import NamedTuple
 from typing import Optional
 from typing import Union
 from typing import get_args
+import warnings
 
 import numpy as np
 import pytest
@@ -53,6 +54,7 @@ from pyvista_validation import validate_transform4x4
 from pyvista_validation._cast_array import _cast_to_list
 from pyvista_validation._cast_array import _cast_to_numpy
 from pyvista_validation._cast_array import _cast_to_tuple
+from pyvista_validation.check import _MIN_SIZE_TO_TEST_ORDER
 from pyvista_validation.check import _is_floating
 from pyvista_validation.check import _is_integer
 from pyvista_validation.check import _is_ndim
@@ -3000,3 +3002,269 @@ def test_nan_without_the_finite_check_is_reported_by_the_failing_check():
     match = 'x values must all be greater than or equal to 0.'
     with pytest.raises(ValueError, match=match):
         validate_number(np.nan, must_be_nonnegative=True, must_be_finite=False, name='x')
+
+
+class Inconsistent:
+    """An object that is greater and less than anything, but never equal to it."""
+
+    def __gt__(self, other):
+        """Return that this is greater."""
+        return True
+
+    def __lt__(self, other):
+        """Return that this is less."""
+        return True
+
+    def __ge__(self, other):
+        """Return that this is not greater or equal."""
+        return False
+
+    def __le__(self, other):
+        """Return that this is not less or equal."""
+        return False
+
+
+@pytest.mark.parametrize(
+    ('check', 'word', 'bound', 'passing', 'equal', 'failing'),
+    [
+        (check_greater_than, 'greater', 1, [2, 3], [1, 2], [0, 2]),
+        (check_less_than, 'less', 2, [0, 1], [1, 2], [2, 3]),
+    ],
+)
+@pytest.mark.parametrize('dtype', [np.int8, np.uint64, np.float16, np.float64, np.longdouble])
+def test_strict_and_inclusive_comparisons(check, word, bound, passing, equal, failing, dtype):
+    strict = f'x values must all be {word} than {bound}.'
+    inclusive = f'x values must all be {word} than or equal to {bound}.'
+    array = np.array(passing, dtype=dtype)
+    assert check(array, bound) is array
+    assert check(array, bound, strict=False) is array
+    array = np.array(equal, dtype=dtype)
+    assert check(array, bound, strict=False) is array
+    with pytest.raises(ValueError, match=re.escape(strict)):
+        check(array, bound, name='x')
+    array = np.array(failing, dtype=dtype)
+    with pytest.raises(ValueError, match=re.escape(strict)):
+        check(array, bound, name='x')
+    with pytest.raises(ValueError, match=re.escape(inclusive)):
+        check(array, bound, strict=False, name='x')
+
+
+@pytest.mark.parametrize('check', [check_greater_than, check_less_than])
+@pytest.mark.parametrize('strict', [True, False])
+@pytest.mark.parametrize('array', [[1.0, np.nan], np.array([np.nan]), np.nan, (np.nan, -1.0)])
+def test_comparisons_reject_nan(check, strict, array):
+    word = 'greater' if check is check_greater_than else 'less'
+    match = f'values must all be {word} than {"" if strict else "or equal to "}0.'
+    with pytest.raises(ValueError, match=re.escape(match)):
+        check(array, 0, strict=strict)
+
+
+def test_comparisons_of_signed_zero_and_infinity():
+    zeros = np.array([-0.0, 0.0])
+    assert check_greater_than(zeros, 0, strict=False) is zeros
+    assert check_less_than(zeros, -0.0, strict=False) is zeros
+    with pytest.raises(ValueError, match='greater than 0'):
+        check_greater_than(zeros, 0)
+    with pytest.raises(ValueError, match=re.escape('less than -0.0.')):
+        check_less_than(zeros, -0.0)
+    infinite = np.array([np.inf])
+    assert check_greater_than(infinite, 1e308) is infinite
+    with pytest.raises(ValueError, match='greater than inf'):
+        check_greater_than(infinite, np.inf)
+    assert check_greater_than(infinite, np.inf, strict=False) is infinite
+
+
+def test_comparisons_of_unsigned_values_with_a_negative_bound():
+    array = np.array([0, 2**64 - 1], dtype=np.uint64)
+    assert check_greater_than(array, -1) is array
+    assert check_greater_than(array, -(2**63)) is array
+    with pytest.raises(ValueError, match='less than -1'):
+        check_less_than(array, -1)
+    with pytest.raises(ValueError, match='less than or equal to -1'):
+        check_less_than(array, -1, strict=False)
+
+
+@pytest.mark.parametrize('value', [2**63 - 1, -(2**63), 2**63, 2**64, 2.5, np.float32(2)])
+def test_comparison_bounds_of_every_kind(value):
+    array = np.array([0.5])
+    if value > 0:
+        assert check_less_than(array, value) is array
+        with pytest.raises(ValueError, match=re.escape(f'greater than {value}.')):
+            check_greater_than(array, value)
+    else:
+        assert check_greater_than(array, value) is array
+        with pytest.raises(ValueError, match=re.escape(f'less than {value}.')):
+            check_less_than(array, value)
+
+
+@pytest.mark.parametrize('value', ['a', None, [1, 2], 1j, np.array([1, 2]), True])
+def test_comparison_bound_must_be_a_real_number(value):
+    with pytest.raises((TypeError, ValueError)):
+        check_greater_than([1, 2], value)
+    with pytest.raises((TypeError, ValueError)):
+        check_less_than([1, 2], value, strict=False)
+
+
+def test_strict_comparison_of_objects_also_makes_the_inclusive_one():
+    array = np.array([Inconsistent()], dtype=object)
+    with pytest.raises(ValueError, match='greater than or equal to 0'):
+        check_greater_than(array, 0)
+    with pytest.raises(ValueError, match='less than or equal to 0'):
+        check_less_than(array, 0)
+    numbers = np.array([1, 2], dtype=object)
+    assert check_greater_than(numbers, 0) is numbers
+    assert check_less_than(numbers, 3) is numbers
+
+
+@pytest.mark.parametrize('ndim', [1, 2, 3])
+def test_check_sorted_on_each_axis(ndim):
+    shape = (2, 3, 4)[:ndim]
+    array = np.arange(np.prod(shape)).reshape(shape)
+    for axis in [None, *range(-ndim, ndim)]:
+        assert check_sorted(array, axis=axis, strict=True) is array
+        swapped = np.flip(array, axis=axis)
+        assert check_sorted(swapped, axis=axis, ascending=False, strict=True) is swapped
+        with pytest.raises(ValueError, match='must be sorted in ascending order'):
+            check_sorted(swapped, axis=axis)
+        for other in set(range(ndim)) - {np.arange(ndim)[axis] if axis is not None else None}:
+            if axis is not None:
+                assert check_sorted(np.flip(array, axis=other), axis=axis) is not None
+
+
+def test_check_sorted_only_compares_along_the_axis():
+    array = np.array([[1, 2], [0, 3]])
+    assert check_sorted(array) is array
+    assert check_sorted(array, axis=-1) is array
+    assert check_sorted(array, axis=1) is array
+    assert check_sorted(array, axis=np.int64(-1)) is array
+    for axis in (0, -2, None, np.int64(0)):
+        with pytest.raises(ValueError, match='must be sorted in ascending order'):
+            check_sorted(array, axis=axis)
+
+
+def test_check_sorted_of_non_contiguous_arrays():
+    reverse = np.arange(6.0)[::-1]
+    assert check_sorted(reverse, ascending=False, strict=True) is reverse
+    with pytest.raises(ValueError, match='must be sorted in ascending order'):
+        check_sorted(reverse)
+    columns = np.asfortranarray(np.arange(6).reshape(2, 3))
+    assert check_sorted(columns, axis=0, strict=True) is columns
+
+
+def test_check_sorted_axis_none_on_a_matrix():
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', PendingDeprecationWarning)
+        matrix = np.matrix([[3.0, 1.0]])
+    assert check_sorted(matrix, axis=None) is matrix
+    with pytest.raises(ValueError, match='must be sorted in ascending order'):
+        check_sorted(matrix)
+
+
+UNIQUE_SIZES = [
+    5,
+    _MIN_SIZE_TO_TEST_ORDER - 1,
+    _MIN_SIZE_TO_TEST_ORDER,
+    _MIN_SIZE_TO_TEST_ORDER + 1,
+]
+
+
+@pytest.mark.parametrize('size', UNIQUE_SIZES)
+@pytest.mark.parametrize('dtype', [np.int16, np.uint64, np.float32, np.float64, '>f8', '>i4'])
+def test_check_unique_on_sorted_and_unsorted_input(size, dtype):
+    ascending = np.arange(size).astype(dtype)
+    shuffled = np.random.default_rng(0).permutation(ascending)
+    for array in (ascending, ascending[::-1], shuffled, ascending.reshape(1, -1), ascending[::2]):
+        assert check_unique(array) is array
+        assert check_unique(array, equal_nan=False) is array
+    for index in (0, size // 2, size - 2):
+        repeated = ascending.copy()
+        repeated[index + 1] = repeated[index]
+        for array in (repeated, repeated[::-1], np.random.default_rng(1).permutation(repeated)):
+            with pytest.raises(ValueError, match='must not contain duplicate values'):
+                check_unique(array)
+
+
+@pytest.mark.parametrize('size', UNIQUE_SIZES)
+@pytest.mark.parametrize('dtype', [np.float32, np.float64, np.longdouble])
+def test_check_unique_on_sorted_input_with_nan(size, dtype):
+    ascending = np.arange(size).astype(dtype)
+    for index in (0, 1, -1):
+        one = ascending.copy()
+        one[index] = np.nan
+        assert check_unique(one) is one
+        assert check_unique(one, equal_nan=False) is one
+        two = one.copy()
+        two[-2] = np.nan
+        assert check_unique(two, equal_nan=False) is two
+        with pytest.raises(ValueError, match='must not contain duplicate values'):
+            check_unique(two)
+    zeros = ascending.copy()
+    zeros[:2] = [-0.0, 0.0]
+    with pytest.raises(ValueError, match='must not contain duplicate values'):
+        check_unique(zeros)
+    infinite = ascending.copy()
+    infinite[[0, -1]] = [-np.inf, np.inf]
+    assert check_unique(infinite) is infinite
+
+
+def test_check_unique_on_large_arrays_of_every_layout_and_kind():
+    size = 2 * _MIN_SIZE_TO_TEST_ORDER
+    ascending = np.arange(size)
+    grid = ascending.reshape(2, -1)
+    for array in (grid, grid.T, np.asfortranarray(grid), ascending.reshape(2, 2, -1)):
+        assert check_unique(array) is array
+    repeated = grid.copy()
+    repeated[1, 0] = repeated[0, -1]
+    with pytest.raises(ValueError, match='must not contain duplicate values'):
+        check_unique(repeated)
+    extremes = np.arange(size, dtype=np.uint64) + np.uint64(2**64 - size)
+    assert check_unique(extremes) is extremes
+    subclass = NdarraySubclass(ascending)
+    assert check_unique(subclass) is subclass
+    masked = np.ma.masked_array(ascending, mask=ascending > 5)
+    assert check_unique(masked) is masked
+    for other in (ascending.astype(complex), ascending.astype(str), ascending > size):
+        if other.dtype.kind == 'b':
+            with pytest.raises(ValueError, match='must not contain duplicate values'):
+                check_unique(other)
+        else:
+            assert check_unique(other) is other
+    values = list(range(size))
+    assert check_unique(values) is values
+    with pytest.raises(ValueError, match='must not contain duplicate values'):
+        check_unique([*values, 0])
+
+
+INTEGER_DTYPES = ['i1', 'i2', 'i4', 'i8', 'u1', 'u2', 'u4', 'u8', '>i2', '>u8']
+
+
+@pytest.mark.parametrize('dtype', INTEGER_DTYPES)
+def test_check_integer_accepts_every_integer_dtype(dtype):
+    info = np.iinfo(dtype)
+    arrays = [
+        np.array([info.min, 0, info.max], dtype=dtype),
+        np.array([], dtype=dtype),
+        np.array(info.max, dtype=dtype),
+        np.arange(12, dtype=dtype).reshape(3, 4)[::2, ::-1],
+        NdarraySubclass(np.array([1, 2], dtype=dtype)),
+        np.ma.masked_array(np.array([1, 2], dtype=dtype), mask=[True, False]),
+    ]
+    for array in arrays:
+        assert check_integer(array) is array
+        assert check_integer(array, strict=True) is array
+        assert validate_array(array, must_be_integer=True) is array
+
+
+def test_check_integer_on_other_dtypes():
+    whole = np.array([1.0, -2.0, 0.0, -0.0, 1e300])
+    assert check_integer(whole) is whole
+    for values in ([1.5], [np.nan], [1.0, 2.5]):
+        with pytest.raises(ValueError, match='must have integer-like values'):
+            check_integer(np.array(values))
+    with pytest.raises(TypeError, match='incorrect dtype'):
+        check_integer(whole, strict=True)
+    assert check_integer(7) == 7
+    assert check_integer([1, 2]) == [1, 2]
+    assert check_integer(2**70) == 2**70
+    with pytest.raises(TypeError):
+        check_integer(np.array(['a']))

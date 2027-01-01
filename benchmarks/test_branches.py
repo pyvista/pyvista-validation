@@ -332,16 +332,31 @@ fails('check_nonnegative: negative tuple', pv.check_nonnegative, (1.0, -1.0))
 fails('check_nonnegative: negative array', pv.check_nonnegative, np.array([1.0, -1.0]))
 passes('check_integer: float tuple', pv.check_integer, VECTOR)
 passes('check_integer strict: int64 array', pv.check_integer, np.array([1, 2]), strict=True)
+passes('check_integer: 1e5 int64 array', pv.check_integer, LARGE_INT)
+passes('check_integer: 1e5 float64 array', pv.check_integer, LARGE)
 fails('check_integer: fractional tuple', pv.check_integer, (1.0, 2.5))
 fails('check_integer strict: float64 array', pv.check_integer, ARRAY, strict=True)
 passes('check_greater_than: tuple', pv.check_greater_than, VECTOR, 0)
 passes('check_greater_than strict False: tuple', pv.check_greater_than, VECTOR, 1, strict=False)
+passes('check_greater_than: 1e5 float64 array', pv.check_greater_than, LARGE, -1)
+passes(
+    'check_greater_than strict False: 1e5 float64 array',
+    pv.check_greater_than,
+    LARGE,
+    0,
+    strict=False,
+)
+passes('check_greater_than float value: array', pv.check_greater_than, ARRAY, 0.5)
 fails('check_greater_than: tuple at the value', pv.check_greater_than, VECTOR, 1)
 fails(
     'check_greater_than strict False: tuple below', pv.check_greater_than, VECTOR, 2, strict=False
 )
 passes('check_less_than: tuple', pv.check_less_than, VECTOR, 4)
 passes('check_less_than strict False: tuple', pv.check_less_than, VECTOR, 3, strict=False)
+passes('check_less_than: 1e5 int64 array', pv.check_less_than, LARGE_INT, N)
+passes(
+    'check_less_than strict False: 1e5 int64 array', pv.check_less_than, LARGE_INT, N, strict=False
+)
 fails('check_less_than: tuple at the value', pv.check_less_than, VECTOR, 3)
 fails('check_less_than strict False: tuple above', pv.check_less_than, VECTOR, 2, strict=False)
 passes('check_range: tuple', pv.check_range, VECTOR, [1, 3])
@@ -376,6 +391,9 @@ passes(
 )
 passes('check_sorted axis 0: 2-d array', pv.check_sorted, MATRIX, axis=0)
 passes('check_sorted axis None: 2-d array', pv.check_sorted, MATRIX, axis=None)
+passes('check_sorted: 2-d array', pv.check_sorted, MATRIX)
+passes('check_sorted axis 1: 2-d array', pv.check_sorted, MATRIX, axis=1)
+passes('check_sorted: 1e5x3 float64 array', pv.check_sorted, np.sort(POINTS))
 passes('check_sorted: 1e5 float64 array', pv.check_sorted, LARGE)
 fails('check_sorted: descending tuple', pv.check_sorted, DESCENDING)
 fails('check_sorted strict: repeated value', pv.check_sorted, (1.0, 1.0, 2.0), strict=True)
