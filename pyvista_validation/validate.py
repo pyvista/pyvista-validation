@@ -914,7 +914,7 @@ def validate_array(
             strict_upper=strict_upper_bound,
             name=name,
         )
-    if must_be_sorted is not False:
+    if must_be_sorted is not None and must_be_sorted is not False:  # type: ignore[redundant-expr]
         if isinstance(must_be_sorted, Mapping):
             check_sorted(arr_out, **must_be_sorted, name=name)
         elif not isinstance(must_be_sorted, (bool, np.bool_)):

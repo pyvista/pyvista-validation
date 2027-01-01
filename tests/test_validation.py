@@ -3076,7 +3076,7 @@ def test_must_be_sorted_empty_dict_runs_the_check():
         validate_array([3, 1], must_be_sorted=np.True_)
 
 
-@pytest.mark.parametrize('value', ['descending', None, 1, 0, ['ascending'], 1.5], ids=repr)
+@pytest.mark.parametrize('value', ['descending', 1, 0, [], (), ['ascending'], 1.5], ids=repr)
 def test_must_be_sorted_rejects_other_types(value):
     match = 'must_be_sorted must be a bool or a dict of keyword arguments for check_sorted'
     with pytest.raises(TypeError, match=match):
@@ -3098,6 +3098,7 @@ def test_validate_dimensionality_rejects_a_long_number_alias():
         validate_dimensionality('99999999999999999999D')
 
 
+    assert validate_array([3, 1], must_be_sorted=None).tolist() == [3, 1]
 @pytest.mark.parametrize(('alias', 'expected'), [('0D', 0), ('1D', 1), ('2D', 2), ('3D', 3)])
 def test_validate_dimensionality_accepts_each_alias_in_any_container(alias, expected):
     assert validate_dimensionality(alias) == expected

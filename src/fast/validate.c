@@ -295,8 +295,8 @@ static PyObject *array_core(PyObject *const *a)
     int nonnegative = truth(a[A_NONNEGATIVE], 0);
     int finite = truth(a[A_FINITE], 0);
     int integer = truth(a[A_INTEGER], 0);
-    /* Anything but False asks for the check, or is an argument that Python rejects */
-    int sorted_ = a[A_SORTED] != NULL && a[A_SORTED] != Py_False;
+    /* Anything but None and False asks for the check, or is an argument that Python rejects */
+    int sorted_ = GIVEN(a[A_SORTED]) && a[A_SORTED] != Py_False;
     int unique = truth(a[A_UNIQUE], 0);
     if ((as_any | copy | to_list_ | to_tuple_ | must_be_real | nonnegative | finite | integer |
          sorted_ | unique) < 0) {
