@@ -3113,6 +3113,7 @@ ROUNDED_BY_FLOAT64 = [
     (np.int64, [-(2**53) - 1, -0.0, np.float32(2.0)], [-(2**53) - 1, 0, 2]),
     ('>u8', [[2**53 + 1], [2147483648], [2.0**63]], [[2**53 + 1], [2147483648], [2**63]]),
     ('i8', [[3.0, True], [2**63 - 1, 7]], [[3, 1], [2**63 - 1, 7]]),
+    ('>i8', [2**63 - 1, 1.0], [2**63 - 1, 1]),
     ('u8', (2**64 - 1, 4294967295, 1.0), [2**64 - 1, 4294967295, 1]),
     (np.int64, [np.uint64(2**53 + 1), -1], [2**53 + 1, -1]),
     (np.int64, [2**53, 1.0], [2**53, 1]),
@@ -3139,6 +3140,9 @@ def test_integer_dtype_out_keeps_integers_float64_rounds(
 
 REJECTED_BESIDE_ROUNDED_INTEGERS = [
     ('i8', [2**53 + 1, 1.5], 'x values must all be integers to have dtype int64.'),
+    ('i8', [np.array(2.0**63), 1.0], 'less than or equal to 9223372036854775807 to have'),
+    ('u8', [np.float64(2.0**64), 1.0], 'less than or equal to 18446744073709551615 to have'),
+    ('>i8', [2**63 + 1, -1], 'less than or equal to 9223372036854775807 to have dtype int64.'),
     ('i8', [2**63 - 1, 1.5], 'to have dtype int64.'),
     ('i8', [2**63, 1.0], 'less than or equal to 9223372036854775807 to have dtype int64.'),
     ('i8', [[2**53 + 1], [-1e30]], 'greater than or equal to -9223372036854775808 to have'),
@@ -3171,6 +3175,7 @@ def test_integers_float64_rounds_stay_exact_in_the_wrappers(same_value_module):
     assert reshaped.tolist() == [[2**53 + 1], [1]]
     broadcast = module.validate_array([1.0, 2**53 + 1], broadcast_to=(2, 2), **kwargs)
     assert broadcast.tolist() == [[1, 2**53 + 1]] * 2
+    assert broadcast.flags.writeable
     listed = module.validate_array([np.uint64(2**53 + 1), -1], dtype_out=int, to_list=True)
     assert listed == [2**53 + 1, -1]
     assert module.validate_array([2**53 + 1, 1.0], to_list=True) == [2.0**53, 1.0]

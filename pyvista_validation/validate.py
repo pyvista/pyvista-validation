@@ -2494,10 +2494,15 @@ def _reread_integers(
     if reshape_to is not None:
         integers = integers.reshape(reshape_to)
     if integers.shape != array.shape:
-        integers = np.broadcast_to(integers, array.shape)
+        integers = np.broadcast_to(integers, array.shape).copy()
     # An integer that wrapped or lost a fraction reads as another float
     if not np.array_equal(integers.astype(np.float64), array):
         return None
+    if high > highest:
+        # NumPy 1.23 casts a float one above the largest integer to that integer
+        items = cast('list[int]', _tolist(_asarray_any(arr, object).ravel()))
+        if any(int(item) > highest for item in items):
+            return None
     return cast('npt.NDArray[_AnyScalar]', integers)
 
 
@@ -2585,13 +2590,14 @@ def _astype_same_value(
         and type(array) is np.ndarray
         and source.isnative
         and (source.kind in 'iu' or source.char in 'fd')
+        and (isinstance(dtype, type) or _dtype(dtype).isnative)
     ):
         try:
-            out = array.astype(dtype, casting='same_value', copy=False)
+            integer = cast('np.dtype[np.int64]', dtype)
+            out = array.astype(integer, casting='same_value', copy=False)
         except ValueError:
             return None
-        if out.dtype.isnative:
-            return cast('npt.NDArray[_AnyScalar]', out)
+        return cast('npt.NDArray[_AnyScalar]', out)
     if not _is_unchanged_as_integer(array, cast('_Limits', _integer_limits(dtype))):
         return None
     with np.errstate(invalid='ignore'):
