@@ -3099,12 +3099,24 @@ def test_comparison_bounds_of_every_kind(value):
             check_less_than(array, value)
 
 
-@pytest.mark.parametrize('value', ['a', None, [1, 2], 1j, np.array([1, 2]), True])
+@pytest.mark.parametrize('value', ['a', None, [1, 2], 1j, np.array([1, 2])])
 def test_comparison_bound_must_be_a_real_number(value):
     with pytest.raises((TypeError, ValueError)):
         check_greater_than([1, 2], value)
     with pytest.raises((TypeError, ValueError)):
         check_less_than([1, 2], value, strict=False)
+
+
+def test_comparison_bound_must_not_be_a_boolean():
+    with pytest.raises(TypeError, match='Value must have real numbers'):
+        check_greater_than([5, 6], True)
+    with pytest.raises(TypeError, match='Value must have real numbers'):
+        check_less_than([0], True)
+
+
+def test_exact_length_beyond_every_array_dtype_is_rejected():
+    with pytest.raises(TypeError, match='Object arrays are not supported'):
+        check_length([1, 2], exact_length=10**400)
 
 
 def test_strict_comparison_of_objects_also_makes_the_inclusive_one():
@@ -3496,6 +3508,17 @@ def test_transform_rejects_several_rotations():
                 validate_transform3x3(rotations)
             with pytest.raises(ValueError, match=re.escape(match)):
                 validate_transform4x4(rotations)
+
+
+@needs_scipy
+def test_transform_rejects_an_empty_stack_of_rotations():
+    validate_transform4x4(Rotation.from_euler('z', 90, degrees=True))
+    try:
+        rotations = Rotation.from_matrix(np.zeros((0, 3, 3)))
+    except ValueError:
+        pytest.skip('This SciPy has no empty rotations')
+    with pytest.raises(ValueError, match=r'Transform has shape \(0,\) '):
+        validate_transform4x4(rotations)
 
 
 def test_transforms_of_arrays_import_no_optional_dependency():

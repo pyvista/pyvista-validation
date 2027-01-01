@@ -979,3 +979,14 @@ def test_checks_of_ordered_and_integer_input_agree(array, pure):
         {'must_be_in_range': [0, 2**63 - 1], 'strict_lower_bound': True},
     ):
         assert_same(fast.validate_array, pure.validate_array, array, **kwargs)
+
+
+def test_python_sort_axis_must_be_an_integer(pure):
+    for array in ([1, 2], [[1, 2], [3, 4]]):
+        with pytest.raises(TypeError, match='not iterable'):
+            pure.check_sorted(array, axis=-1.0)
+
+
+def test_python_integer_check_rejects_a_fully_masked_integer_array(pure):
+    with pytest.raises(ValueError, match='integer-like'):
+        pure.check_integer(np.ma.masked_array(1, mask=True))
