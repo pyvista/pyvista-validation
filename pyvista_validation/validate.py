@@ -1505,18 +1505,11 @@ def validate_number(
     kwargs.setdefault('name', 'Number')
     kwargs.setdefault('to_list', True)
     kwargs.setdefault('must_be_finite', True)
-    shape: _ShapeLike | list[_ShapeLike]
     fixed = cast('dict[str, object]', kwargs)
     if reshape:
-        shape = [(), (1,)]
-        _set_default_kwarg_mandatory(fixed, 'reshape_to', ())
+        _fix_shape(fixed, [(), (1,)], reshape_to=())
     else:
-        shape = ()
-        if 'reshape_to' in kwargs:
-            _set_default_kwarg_mandatory(fixed, 'reshape_to', None)
-    if 'broadcast_to' in kwargs:
-        _set_default_kwarg_mandatory(fixed, 'broadcast_to', None)
-    _set_default_kwarg_mandatory(fixed, 'must_have_shape', shape)
+        _fix_shape(fixed, ())
     return cast('_NumberOut', validate_array(num, **kwargs))
 
 
@@ -1633,11 +1626,7 @@ def validate_data_range(
     """
     kwargs.setdefault('name', 'Data Range')
     fixed = cast('dict[str, object]', kwargs)
-    _set_default_kwarg_mandatory(fixed, 'must_have_shape', 2)
-    if 'reshape_to' in kwargs:
-        _set_default_kwarg_mandatory(fixed, 'reshape_to', None)
-    if 'broadcast_to' in kwargs:
-        _set_default_kwarg_mandatory(fixed, 'broadcast_to', None)
+    _fix_shape(fixed, 2)
     _set_default_kwarg_mandatory(fixed, 'must_be_sorted', True)
     if not kwargs.get('to_list'):
         kwargs.setdefault('to_tuple', True)
@@ -1773,18 +1762,11 @@ def validate_arrayNx3(  # noqa: N802
            [4, 5, 6]])
 
     """
-    shape: _ShapeLike | list[_ShapeLike]
     fixed = cast('dict[str, object]', kwargs)
     if reshape:
-        shape = [3, (-1, 3)]
-        _set_default_kwarg_mandatory(fixed, 'reshape_to', (-1, 3))
+        _fix_shape(fixed, [3, (-1, 3)], reshape_to=(-1, 3))
     else:
-        shape = (-1, 3)
-        if 'reshape_to' in kwargs:
-            _set_default_kwarg_mandatory(fixed, 'reshape_to', None)
-    if 'broadcast_to' in kwargs:
-        _set_default_kwarg_mandatory(fixed, 'broadcast_to', None)
-    _set_default_kwarg_mandatory(fixed, 'must_have_shape', shape)
+        _fix_shape(fixed, (-1, 3))
 
     return cast('_ArrayNx3AnyOut', _validate_any(arr, **kwargs))
 
@@ -1929,18 +1911,11 @@ def validate_arrayN(  # noqa: N802
     array([1, 2, 3])
 
     """
-    shape: _ShapeLike | list[_ShapeLike]
     fixed = cast('dict[str, object]', kwargs)
     if reshape:
-        shape = [(), (-1), (1, -1)]
-        _set_default_kwarg_mandatory(fixed, 'reshape_to', (-1))
+        _fix_shape(fixed, _ARRAY_N_SHAPES, reshape_to=-1)
     else:
-        shape = -1
-        if 'reshape_to' in kwargs:
-            _set_default_kwarg_mandatory(fixed, 'reshape_to', None)
-    if 'broadcast_to' in kwargs:
-        _set_default_kwarg_mandatory(fixed, 'broadcast_to', None)
-    _set_default_kwarg_mandatory(fixed, 'must_have_shape', shape)
+        _fix_shape(fixed, -1)
     return cast('_ArrayNAnyOut', _validate_any(arr, **kwargs))
 
 
@@ -2043,12 +2018,17 @@ def validate_arrayN_unsigned(  # noqa: N802
     if dtype_out is None or limits is None:
         msg = f'dtype_out must be an integer dtype. Got {reprlib.repr(dtype_out)} instead.'
         raise TypeError(msg)
-    _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_be_integer', True)
-    _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_be_nonnegative', True)
+    fixed = cast('dict[str, object]', kwargs)
+    _set_default_kwarg_mandatory(fixed, 'must_be_integer', True)
+    _set_default_kwarg_mandatory(fixed, 'must_be_nonnegative', True)
+    if reshape:
+        _fix_shape(fixed, _ARRAY_N_SHAPES, reshape_to=-1)
+    else:
+        _fix_shape(fixed, -1)
     name = kwargs.get('name', 'Array')
     if _is_huge_int(arr) and cast('int', arr) > 0:
         _check_within(0, cast('int', arr), limits, dtype_out, name)
-    out = cast('_ArrayNUnsignedOut', validate_arrayN(arr, reshape=reshape, **kwargs))
+    out = cast('_ArrayNUnsignedOut', _validate_any(arr, **kwargs))
     # A list or tuple of the builtin int is not cast, so it can hold more than the dtype does
     if dtype_out is int and not isinstance(out, np.ndarray) and out:
         _check_within(0, max(out), limits, dtype_out, name)
@@ -2200,35 +2180,74 @@ def validate_array3(
 
     """
     shape: list[_ShapeLike] = [(3,)]
-    fixed = cast('dict[str, object]', kwargs)
     if reshape:
         shape.append((1, 3))
         shape.append((3, 1))
-        _set_default_kwarg_mandatory(fixed, 'reshape_to', (-1))
-    elif 'reshape_to' in kwargs:
-        _set_default_kwarg_mandatory(fixed, 'reshape_to', None)
     if broadcast:
         shape.append(())  # allow 0D scalars
         shape.append((1,))  # 1D 1-element vectors
-        _set_default_kwarg_mandatory(fixed, 'broadcast_to', (3,))
-    elif 'broadcast_to' in kwargs:
-        _set_default_kwarg_mandatory(fixed, 'broadcast_to', None)
-    _set_default_kwarg_mandatory(fixed, 'must_have_shape', shape)
+    _fix_shape(
+        cast('dict[str, object]', kwargs),
+        shape,
+        reshape_to=-1 if reshape else None,
+        broadcast_to=(3,) if broadcast else None,
+    )
 
     return cast('_Array3AnyOut', _validate_any(arr, **kwargs))
 
 
-def _set_default_kwarg_mandatory(kwargs: dict[str, object], key: str, default: object) -> None:
-    """Set a kwarg and raise ValueError if not set to its default value."""
+# The shapes ``validate_arrayN`` reshapes to one dimension.
+_ARRAY_N_SHAPES: list[_ShapeLike] = [(), -1, (1, -1)]
+
+
+def _fix_shape(
+    kwargs: dict[str, object],
+    must_have_shape: _ShapeLike | list[_ShapeLike],
+    /,
+    *,
+    reshape_to: int | tuple[int, ...] | None = None,
+    broadcast_to: int | tuple[int, ...] | None = None,
+) -> None:
+    """Set the kwargs that decide the shape of a result, or raise if one has another value."""
+    if 'reshape_to' in kwargs:
+        _set_default_kwarg_mandatory(kwargs, 'reshape_to', reshape_to, depth=2)
+    elif reshape_to is not None:
+        kwargs['reshape_to'] = reshape_to
+    if 'broadcast_to' in kwargs:
+        _set_default_kwarg_mandatory(kwargs, 'broadcast_to', broadcast_to, depth=2)
+    elif broadcast_to is not None:
+        kwargs['broadcast_to'] = broadcast_to
+    if 'must_have_shape' in kwargs:
+        _set_default_kwarg_mandatory(kwargs, 'must_have_shape', must_have_shape, depth=2)
+    else:
+        kwargs['must_have_shape'] = must_have_shape
+
+
+def _set_default_kwarg_mandatory(
+    kwargs: dict[str, object], key: str, default: object, /, *, depth: int = 1
+) -> None:
+    """Set a kwarg and raise ValueError, naming the caller, if not set to its default value."""
     val = kwargs.pop(key, default)
-    if val is not default and (default is None or val != default):
-        calling_fname = sys._getframe(1).f_code.co_name
+    if val is not default and not _same_option(val, default):
+        calling_fname = sys._getframe(depth).f_code.co_name
         msg = (
             f"Parameter '{key}' cannot be set for function `{calling_fname}`.\n"
             f'Its value is automatically set to `{default}`.'
         )
         raise ValueError(msg)
     kwargs[key] = default
+
+
+def _same_option(value: object, fixed: object, /) -> bool:
+    """Return whether an option of any type has the value fixed for it."""
+    if isinstance(value, (np.ndarray, np.generic)):
+        items = fixed if isinstance(fixed, tuple) else (fixed,)
+        return cast('list[object]', value.ravel().tolist()) == list(items)
+    try:
+        return bool(value == fixed)
+    except ValueError:
+        # A container of arrays has no single answer
+        return False
 
 
 # The number each dimensionality alias stands for.
@@ -2308,7 +2327,8 @@ def validate_dimensionality(
     kwargs.setdefault('must_be_finite', True)
     kwargs.setdefault('must_be_in_range', [0, 3])
     kwargs.setdefault('dtype_out', int)
-    _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_be_integer', True)
+    fixed = cast('dict[str, object]', kwargs)
+    _set_default_kwarg_mandatory(fixed, 'must_be_integer', True)
 
     as_array = _asarray_any(dimensionality)
     if as_array.dtype.kind == 'U':
@@ -2323,18 +2343,10 @@ def validate_dimensionality(
             raise ValueError(msg) from None
         as_array = np.empty(as_array.shape, np.int64)
         as_array.flat = numbers
-    shape: _ShapeLike | list[_ShapeLike]
-    fixed = cast('dict[str, object]', kwargs)
     if reshape:
-        shape = [(), (1,)]
-        _set_default_kwarg_mandatory(fixed, 'reshape_to', ())
+        _fix_shape(fixed, [(), (1,)], reshape_to=())
     else:
-        shape = ()
-        if 'reshape_to' in kwargs:
-            _set_default_kwarg_mandatory(fixed, 'reshape_to', None)
-    if 'broadcast_to' in kwargs:
-        _set_default_kwarg_mandatory(fixed, 'broadcast_to', None)
-    _set_default_kwarg_mandatory(fixed, 'must_have_shape', shape)
+        _fix_shape(fixed, ())
 
     # A huge integer is validated as the number it is, not as the object array it becomes
     value = dimensionality if _is_huge_int(dimensionality) else as_array

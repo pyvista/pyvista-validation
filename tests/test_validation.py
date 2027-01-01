@@ -3043,13 +3043,26 @@ FIXED_SHAPE_CALLS = {
 @pytest.mark.parametrize('case', FIXED_SHAPE_CALLS)
 @pytest.mark.parametrize(
     'option',
-    [{'reshape_to': (3, 1)}, {'broadcast_to': (2, 3)}, {'broadcast_to': 6}, {'reshape_to': 1}],
+    [
+        {'reshape_to': (3, 1)},
+        {'broadcast_to': (2, 3)},
+        {'broadcast_to': 6},
+        {'reshape_to': 1},
+        {'must_have_shape': (7,)},
+        {'reshape_to': np.int64(3)},
+        {'reshape_to': np.array([3, 1])},
+        {'broadcast_to': np.array([2, 2])},
+        {'broadcast_to': np.array([2])},
+        {'must_have_shape': np.array([1, 3])},
+        {'must_have_shape': [np.array([1, 3]), (1,), (2,)]},
+    ],
     ids=repr,
 )
 def test_fixed_shape_functions_reject_another_new_shape(case, option):
     function, value, kwargs = FIXED_SHAPE_CALLS[case]
     (key,) = option
-    with pytest.raises(ValueError, match=f"Parameter '{key}' cannot be set for function"):
+    match = f"Parameter '{key}' cannot be set for function `{function.__name__}`"
+    with pytest.raises(ValueError, match=match):
         function(value, **kwargs, **option)
 
 
@@ -3065,9 +3078,10 @@ def test_fixed_shape_functions_accept_the_shape_options_they_set(case):
     assert type(actual) is type(expected)
 
 
-def test_fixed_shape_functions_reject_an_array_for_a_shape_they_set():
-    with pytest.raises(ValueError, match="Parameter 'broadcast_to' cannot be set"):
-        validate_number(1, broadcast_to=np.array([2, 2]))
+def test_fixed_shape_functions_accept_a_numpy_form_of_the_shape_they_set():
+    assert validate_arrayN([[1, 2]], reshape_to=np.int64(-1)).shape == (2,)
+    assert validate_arrayNx3([1, 2, 3], reshape_to=np.array([-1, 3])).shape == (1, 3)
+    assert validate_array3(1, broadcast=True, broadcast_to=np.array([3])).shape == (3,)
 
 
 def test_validate_array3_flags_still_reshape_and_broadcast():
@@ -3084,6 +3098,7 @@ def test_must_be_sorted_empty_dict_runs_the_check():
     assert validate_array([3, 1], must_be_sorted={'ascending': False}).tolist() == [3, 1]
     assert validate_array([3, 1], must_be_sorted=False).tolist() == [3, 1]
     assert validate_array([3, 1], must_be_sorted=np.False_).tolist() == [3, 1]
+    assert validate_array([3, 1], must_be_sorted=None).tolist() == [3, 1]
     with pytest.raises(ValueError, match='must be sorted'):
         validate_array([3, 1], must_be_sorted=np.True_)
 
@@ -3110,7 +3125,6 @@ def test_validate_dimensionality_rejects_a_long_number_alias():
         validate_dimensionality('99999999999999999999D')
 
 
-    assert validate_array([3, 1], must_be_sorted=None).tolist() == [3, 1]
 @pytest.mark.parametrize(('alias', 'expected'), [('0D', 0), ('1D', 1), ('2D', 2), ('3D', 3)])
 def test_validate_dimensionality_accepts_each_alias_in_any_container(alias, expected):
     assert validate_dimensionality(alias) == expected
@@ -3189,6 +3203,7 @@ COPY_INPUTS = {
     'ndarray view': lambda: np.arange(8.0)[::2],
     'matrix': lambda: np.matrix([[1.0, 2.0]]),
     'masked': lambda: np.ma.array([1.0, 2.0], mask=[False, True]),
+    'structured scalar': lambda: np.ones(2, [('a', int)])[0],
 }
 
 
@@ -3216,7 +3231,6 @@ def test_copy_does_not_share_memory_with_a_vtk_array():
     data.Fill(1.0)
     out = validate_array(data, copy=True)
     out[:] = 5.0
-    'structured scalar': lambda: np.ones(2, [('a', int)])[0],
     assert data.GetValue(0) == 1.0
     assert not np.shares_memory(out, np.asarray(data))
 
