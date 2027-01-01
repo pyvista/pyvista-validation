@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import importlib.util
 import itertools
+import os
 import re
+import struct
 import subprocess
 import sys
 import types
@@ -3368,3 +3370,152 @@ def test_check_ndim_rejects_what_is_not_an_array_or_a_number_of_dimensions():
     with pytest.raises(TypeError, match="ndim has incorrect dtype of 'float64'"):
         check_ndim(np.eye(3), 1.0)
     assert check_ndim(np.eye(3), 2.0) is not None
+
+
+SPECIAL_VALUES = [
+    np.nan, struct.unpack('<d', struct.pack('<Q', 0x7FF8000000ABCDEF))[0], np.inf, -np.inf, -0.0,
+    5e-324, 1.7976931348623157e308, 1 / 3, -1e-310, 2.0**63, 0.1, -7.0, 1e-5, 3.0, 0.0, 1.0,
+]  # fmt: skip
+
+
+@needs_vtk
+@pytest.mark.parametrize('size', [3, 4])
+def test_array_from_vtkmatrix_copies_every_bit(size):
+    expected = np.array(SPECIAL_VALUES[: size * size]).reshape(size, size)
+    matrix = vtkMatrix3x3() if size == 3 else vtkMatrix4x4()
+    matrix.DeepCopy(expected.ravel().tolist())
+    elements = [[matrix.GetElement(i, j) for j in range(size)] for i in range(size)]
+    actual = _array_from_vtkmatrix(matrix, shape=(size, size))
+    assert actual.tobytes() == expected.tobytes()
+    assert actual.tobytes() == np.array(elements).tobytes()
+    assert type(actual) is np.ndarray
+    assert actual.dtype == np.dtype(np.float64)
+    assert actual.shape == (size, size)
+    assert actual.flags.owndata
+    assert actual.flags.c_contiguous
+    assert actual.flags.writeable
+
+
+@pytest.mark.parametrize('data', ['_p_double', '_p_double_pointer', (1.0, 2.0), [1.0] * 9])
+def test_array_from_vtkmatrix_reads_elements_without_whole_data(data):
+    class Matrix:
+        """A matrix whose data is not a tuple of all its elements."""
+
+        def GetData(self):  # noqa: N802
+            return data
+
+        def GetElement(self, i, j):  # noqa: N802
+            return 10.0 * i + j
+
+    actual = _array_from_vtkmatrix(Matrix(), shape=(3, 3))
+    assert np.array_equal(actual, [[0, 1, 2], [10, 11, 12], [20, 21, 22]])
+
+
+def transform_objects():
+    """Return VTK and SciPy transforms with the 4x4 and 3x3 arrays they stand for."""
+    cases = []
+    if HAS_VTK:
+        values3 = np.array(SPECIAL_VALUES[:9]).reshape(3, 3)
+        values4 = np.arange(16.0).reshape(4, 4) / 7
+        padded = np.eye(4)
+        padded[:3, :3] = values3
+        transform = vtkTransform()
+        transform.Translate(1, 2, 3)
+        transform.Scale(2, 3, 4)
+        moved = np.diag([2.0, 3.0, 4.0, 1.0])
+        moved[:3, 3] = [1, 2, 3]
+        cases += [
+            pytest.param(
+                lambda: vtkmatrix_from_array(values3), padded, values3, id='vtkMatrix3x3'
+            ),
+            pytest.param(lambda: vtkmatrix_from_array(values4), values4, None, id='vtkMatrix4x4'),
+            pytest.param(lambda: transform, moved, None, id='vtkTransform'),
+        ]
+    if HAS_SCIPY:
+        rotation = Rotation.from_euler('xyz', [10, 20, 30], degrees=True)
+        matrix = rotation.as_matrix()
+        padded_rotation = np.eye(4)
+        padded_rotation[:3, :3] = matrix
+        cases.append(pytest.param(lambda: rotation, padded_rotation, matrix, id='Rotation'))
+    return cases
+
+
+def assert_new_float64_array(actual, expected):
+    """Assert that a result is a new float64 array with exactly the expected bytes."""
+    assert type(actual) is np.ndarray
+    assert actual.dtype == np.dtype(np.float64)
+    assert actual.shape == expected.shape
+    assert actual.tobytes() == expected.tobytes()
+    assert actual.flags.c_contiguous
+    assert actual.flags.writeable
+
+
+@pytest.mark.parametrize(('make', 'expected4', 'expected3'), transform_objects())
+@pytest.mark.parametrize('must_be_finite', [True, False])
+def test_transform_objects_on_the_first_and_later_calls(
+    make, expected4, expected3, must_be_finite
+):
+    transform = make()
+    for name in ('vtkMatrix3x3', 'vtkMatrix4x4', 'vtkTransform', 'Rotation'):
+        vars(_lazy_import).pop(name, None)
+    for _ in range(3):
+        actual = validate_transform4x4(transform, must_be_finite=must_be_finite)
+        assert_new_float64_array(actual, expected4)
+        if expected3 is None:
+            with pytest.raises(TypeError, match='Input transform must be one of'):
+                validate_transform3x3(transform, must_be_finite=must_be_finite)
+        else:
+            actual = validate_transform3x3(transform, must_be_finite=must_be_finite)
+            assert_new_float64_array(actual, expected3)
+    with pytest.raises(TypeError, match='Name must be an instance of'):
+        validate_transform4x4(transform, name=1)
+    with pytest.raises(TypeError, match='Name must be an instance of'):
+        validate_transform3x3(transform, name=1)
+
+
+@needs_vtk
+def test_transform_subclasses_of_vtk_classes():
+    class Matrix(vtkMatrix4x4):
+        """A subclass of a VTK matrix."""
+
+    class Transform(vtkTransform):
+        """A subclass of a VTK transform."""
+
+    for _ in range(2):
+        assert np.array_equal(validate_transform4x4(Matrix()), np.eye(4))
+        assert np.array_equal(validate_transform4x4(Transform()), np.eye(4))
+
+
+@needs_scipy
+def test_transform_rejects_several_rotations():
+    for _ in range(2):
+        for count in (1, 2):
+            rotations = Rotation.from_euler('z', [[10]] * count, degrees=True)
+            match = f'Transform has shape ({count}, 3, 3) which is not allowed.'
+            with pytest.raises(ValueError, match=re.escape(match)):
+                validate_transform3x3(rotations)
+            with pytest.raises(ValueError, match=re.escape(match)):
+                validate_transform4x4(rotations)
+
+
+def test_transforms_of_arrays_import_no_optional_dependency():
+    code = """
+import sys
+import numpy as np
+import pyvista_validation as pv
+from pyvista_validation import _lazy_import
+
+for _ in range(2):
+    pv.validate_transform4x4(np.eye(4))
+    pv.validate_transform4x4(np.eye(3).tolist())
+    pv.validate_transform3x3(np.eye(3))
+    pv.validate_transform3x3(tuple(map(tuple, np.eye(3))))
+    pv.validate_rotation(np.eye(3))
+    pv.validate_axes([1, 0, 0], [0, 1, 0])
+assert 'vtkmodules' not in sys.modules
+assert 'scipy' not in sys.modules
+assert not {'vtkMatrix3x3', 'vtkMatrix4x4', 'vtkTransform', 'Rotation'} & set(vars(_lazy_import))
+"""
+    for accelerate in ('true', 'false'):
+        env = {**os.environ, 'PYVISTA_VALIDATION_ACCELERATE': accelerate}
+        assert subprocess.run([sys.executable, '-c', code], check=False, env=env).returncode == 0
