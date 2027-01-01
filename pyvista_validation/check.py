@@ -42,9 +42,9 @@ else:
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from typing import Any
     from typing import Literal
     from typing import Never
+    from typing import TypeAlias
 
     import numpy.typing as npt
     from typing_extensions import TypeIs
@@ -68,6 +68,11 @@ if TYPE_CHECKING:
     from pyvista_validation._typing import _Real
     from pyvista_validation._typing import _Scalar
     from pyvista_validation._typing import _Text
+
+    # The sides of a comparison with a bound, and its result
+    _Reals: TypeAlias = npt.NDArray[np.floating | np.integer | np.bool_]
+    _Compared: TypeAlias = float | _Reals
+    _Within: TypeAlias = bool | np.bool_ | npt.NDArray[np.bool_]
 
 
 _Shape = tuple[()] | tuple[int, ...]
@@ -551,7 +556,7 @@ def _validate_real_value(scalar: float | _Scalar, name: str = 'Value') -> npt.ND
 # The integers from which float64 no longer holds every one.
 _FLOAT64_EXACT = 2**53
 # The comparison each bound makes, by whether it is an upper bound and whether it is strict.
-_COMPARISONS: dict[tuple[bool, bool], Callable[[Any, Any], Any]] = {
+_COMPARISONS: dict[tuple[bool, bool], Callable[[_Compared, _Compared], _Within]] = {
     (False, True): operator.gt,
     (False, False): operator.ge,
     (True, True): operator.lt,
@@ -571,10 +576,10 @@ def _all_within_bound(
     array: _ArrayLikeOrScalar, value: float | _Scalar, upper: bool, strict: bool, /
 ) -> bool:
     """Return whether every array element is on the allowed side of a real scalar bound."""
-    array_: npt.NDArray[Any] = array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
+    array_: _Reals = array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
     compare = _COMPARISONS[upper, strict]
-    bound: Any
-    valid_value: npt.NDArray[Any] | None
+    bound: float
+    valid_value: _Reals | None
     if type(value) is float or type(value) is int:
         # A Python number is a real scalar, and no array holds an integer beyond 64 bits
         valid_value = None if _is_huge_int(value) else np.asanyarray(value)
@@ -582,29 +587,28 @@ def _all_within_bound(
     else:
         valid_value = _validate_real_value(value)
         bound = valid_value.item()
-    within: Any = None
+    within: _Within | None = None
     # NumPy compares exactly with a bound that float64 holds along with every integer below it
-    if valid_value is None or abs(bound) >= _FLOAT64_EXACT:
-        if valid_value is None or valid_value.dtype.char != 'g':
-            if _is_huge_int(array):
-                return bool(compare(array, bound))
-            if abs(bound) < math.inf:
-                within = _compare_exactly(array_, bound, upper=upper, strict=strict)
-        if within is None and valid_value is None:
-            valid_value = _validate_real_value(value)
+    if valid_value is None or (abs(bound) >= _FLOAT64_EXACT and valid_value.dtype.char != 'g'):
+        if _is_huge_int(array):
+            return bool(compare(cast('int', array), bound))
+        if abs(bound) < math.inf:
+            within = _compare_exactly(array_, bound, upper=upper, strict=strict)
     if within is None:
+        if valid_value is None:
+            valid_value = _validate_real_value(value)
         within = compare(array_, valid_value)
     return bool(np.all(within))
 
 
 def _compare_exactly(
-    array: npt.NDArray[Any], bound: float, /, *, upper: bool, strict: bool
-) -> Any:
+    array: _Reals, bound: float, /, *, upper: bool, strict: bool
+) -> _Within | None:
     """Compare an array with a bound NumPy would round, or return None if it compares as is."""
     dtype = array.dtype
     if dtype.kind in 'iu':
         # The outermost integer allowed, moved into the dtype's own range
-        info = np.iinfo(dtype)
+        info = np.iinfo(cast('np.dtype[np.integer]', dtype))
         if upper:
             limit = math.ceil(bound) - 1 if strict else math.floor(bound)
             if limit < info.min:
@@ -640,7 +644,7 @@ def _range_bounds(rng: VectorLikeFloat, /) -> tuple[float | _Scalar, float | _Sc
     return low, high
 
 
-def _range_array(rng: VectorLikeFloat, /) -> npt.NDArray[Any]:
+def _range_array(rng: VectorLikeFloat, /) -> _Reals:
     """Cast a range to an array, with an integer beyond 64 bits as the float nearest it."""
     try:
         return _cast_to_numpy(rng)
@@ -657,7 +661,7 @@ def _is_real_number(obj: object, /) -> bool:
 
 
 def _bounds_as_given(
-    rng: VectorLikeFloat, rng_: npt.NDArray[Any], /
+    rng: VectorLikeFloat, rng_: _Reals, /
 ) -> tuple[float | _Scalar, float | _Scalar]:
     """Return the first two bounds of a range, each integer as given where its array alters it."""
     low, high = rng_.item(0), rng_.item(1)
