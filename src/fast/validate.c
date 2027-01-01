@@ -117,11 +117,64 @@ static int may_hold_huge_integers(PyObject *input, PyArrayObject *array)
     return values_ok(array, &spec) != 1;
 }
 
-/* Whether every element of `array`, made from `input`, leaves through a cast to `dtype` as
- * NumPy casts it: 1, or 0 when an integer `dtype` cannot hold an element, the input may hold
- * integers that only Python keeps exact, or the check is left to Python. */
-static int integer_cast_ok(PyObject *input, PyArrayObject *array, PyObject *dtype)
+/* A large contiguous native float64 array cast to native float32 and checked in one pass: a new
+ * reference, or NULL with no error set for any other cast and when a result is not finite or
+ * may have underflowed. */
+static PyObject *narrowed(PyArrayObject *array, PyObject *dtype)
 {
+    npy_intp n = PyArray_SIZE(array);
+    if (n < BLOCK || !PyArray_CheckExact(array) || PyArray_TYPE(array) != NPY_DOUBLE ||
+        !PyArray_ISNOTSWAPPED(array) || !PyArray_ISALIGNED(array) ||
+        !(PyArray_IS_C_CONTIGUOUS(array) || PyArray_IS_F_CONTIGUOUS(array))) {
+        return NULL;
+    }
+    PyArray_Descr *descr = NULL;
+    if (!PyArray_DescrConverter(dtype, &descr)) {
+        PyErr_Clear();
+        return NULL;
+    }
+    if (descr->type_num != NPY_FLOAT || !PyArray_ISNBO(descr->byteorder)) {
+        Py_DECREF(descr);
+        return NULL;
+    }
+    PyObject *out = PyArray_NewLikeArray(array, NPY_KEEPORDER, descr, 0);
+    if (out == NULL) {
+        PyErr_Clear();
+        return NULL;
+    }
+    const double *x = (const double *)PyArray_DATA(array);
+    float *y = (float *)PyArray_DATA((PyArrayObject *)out);
+    int bad = 0;
+    for (npy_intp start = 0; start < n && !bad; start += BLOCK) {
+        npy_intp end = start + BLOCK < n ? start + BLOCK : n;
+        npy_uint32 odd = 0;
+        for (npy_intp k = start; k < end; k++) {
+            float value = (float)x[k];
+            npy_uint32 bits;
+            memcpy(&bits, &value, sizeof bits);
+            y[k] = value;
+            /* Set unless the magnitude is above FLT_MIN and finite */
+            odd |= (bits & 0x7fffffffu) - 0x00800001u > 0x7efffffeu;
+        }
+        for (npy_intp k = start; odd && k < end; k++) {
+            bad |= !isfinite(y[k]) || (fabsf(y[k]) <= FLT_MIN && x[k] != 0);
+        }
+    }
+    if (bad) {
+        Py_CLEAR(out);
+    }
+    return out;
+}
+
+/* Whether every element of `array`, made from `input`, leaves through a cast to `dtype` as
+ * NumPy casts it: 1, or 0 when an integer or float `dtype` cannot hold an element, the input
+ * may hold integers that only Python keeps exact, or the check is left to Python. */
+static int cast_ok(PyObject *input, PyArrayObject *array, PyObject *dtype)
+{
+    int from = PyArray_TYPE(array);
+    if (PyTypeNum_ISCOMPLEX(from) || PyTypeNum_ISDATETIME(from) || from == NPY_LONGDOUBLE) {
+        return 0;
+    }
     if (dtype == (PyObject *)&PyFloat_Type) {
         return 1;
     }
@@ -130,19 +183,30 @@ static int integer_cast_ok(PyObject *input, PyArrayObject *array, PyObject *dtyp
         PyErr_Clear();
         return 0;
     }
-    int to = descr->type_num, from = PyArray_TYPE(array);
+    int to = descr->type_num;
     int bits = 8 * (int)PyDataType_ELSIZE(descr);
     Py_DECREF(descr);
-    if (!PyTypeNum_ISINTEGER(to) || !(PyTypeNum_ISINTEGER(from) || PyTypeNum_ISFLOAT(from)) ||
-        PyArray_SIZE(array) == 0 || PyArray_CanCastSafely(from, to)) {
+    if (!(PyTypeNum_ISINTEGER(from) || PyTypeNum_ISFLOAT(from)) || PyArray_SIZE(array) == 0) {
+        return 1;
+    }
+    values_spec spec = {0, 0, 0, 1, 1};
+    if (to == NPY_HALF || to == NPY_FLOAT) {
+        /* Only a wider float or an integer beyond the largest float16 can overflow */
+        int from_bits = 8 * (int)PyArray_ITEMSIZE(array);
+        if (PyTypeNum_ISFLOAT(from) ? from_bits <= bits
+                                    : to == NPY_FLOAT || from_bits < 16 ||
+                                          (from_bits == 16 && PyTypeNum_ISSIGNED(from))) {
+            return 1;
+        }
+        spec.low.kind = spec.high.kind = BOUND_DOUBLE;
+        spec.high.d = to == NPY_HALF ? 65504.0 : (double)FLT_MAX;
+        spec.low.d = -spec.high.d;
+        return values_ok(array, &spec) == 1;
+    }
+    if (!PyTypeNum_ISINTEGER(to) || PyArray_CanCastSafely(from, to)) {
         return 1;
     }
     int is_unsigned = PyTypeNum_ISUNSIGNED(to);
-    /* Only uint64 holds integers that a float64 array made from a sequence may have rounded */
-    if (is_unsigned && bits == 64 && may_hold_huge_integers(input, array)) {
-        return 0;
-    }
-    values_spec spec = {0, 0, 0, 1, 1};
     if (PyTypeNum_ISFLOAT(from)) {
         /* A float must be a whole number strictly inside the integers one step outside */
         spec.integer = 1;
@@ -152,6 +216,12 @@ static int integer_cast_ok(PyObject *input, PyArrayObject *array, PyObject *dtyp
         spec.strict_low = is_unsigned || bits != 64;
         spec.high.d = span;
         spec.strict_high = 1;
+        /* A float64 array made from a sequence may hold an integer that it rounded */
+        if (bits == 64 && from == NPY_DOUBLE && (PyList_Check(input) || PyTuple_Check(input))) {
+            spec.high.d = ldexp(1.0, 53);
+            spec.low.d = is_unsigned ? -1.0 : -spec.high.d;
+            spec.strict_low = 1;
+        }
     }
     else {
         spec.low.kind = BOUND_INT;
@@ -168,7 +238,7 @@ static int integer_cast_ok(PyObject *input, PyArrayObject *array, PyObject *dtyp
     return values_ok(array, &spec) == 1;
 }
 
-/* Whether integer_cast_ok checks that every value of the array is a whole number. */
+/* Whether cast_ok checks that every value of the array is a whole number. */
 static int cast_checks_whole(PyArrayObject *array, PyObject *dtype)
 {
     if (!PyTypeNum_ISFLOAT(PyArray_TYPE(array)) || dtype == (PyObject *)&PyFloat_Type) {
@@ -445,10 +515,13 @@ static PyObject *array_core(PyObject *const *a)
         DECLINE;
     }
     if (GIVEN(a[A_DTYPE_OUT])) {
-        if (!integer_cast_ok(a[A_ARR], array, a[A_DTYPE_OUT])) {
-            DECLINE;
+        PyObject *cast = narrowed(array, a[A_DTYPE_OUT]);
+        if (cast == NULL) {
+            if (!cast_ok(a[A_ARR], array, a[A_DTYPE_OUT])) {
+                DECLINE;
+            }
+            cast = cast_to(array, a[A_DTYPE_OUT]);
         }
-        PyObject *cast = cast_to(array, a[A_DTYPE_OUT]);
         Py_DECREF(out);
         if (cast == FALLBACK) {
             return cast;

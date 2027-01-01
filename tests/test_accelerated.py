@@ -109,6 +109,8 @@ def equal(a, b):
         return len(a) == len(b) and all(equal(x, y) for x, y in zip(a, b, strict=True))
     if isinstance(a, float) and math.isnan(a):
         return math.isnan(b)
+    if isinstance(a, (complex, np.inexact)) and np.isnan(a):
+        return repr(a) == repr(b)
     return bool(a == b)
 
 
@@ -902,3 +904,122 @@ def test_integer_dtype_out_agrees(dtype_out, output, must_be_integer, pure):
             pyvista_validation.validate_array, pure.validate_array, values,
             dtype_out=dtype_out, must_be_finite=False, must_be_integer=must_be_integer, **output,
         )  # fmt: skip
+
+
+LOSSY_SOURCES = [
+    '?', 'i1', 'u1', 'i2', 'u2', 'i4', 'u4', 'i8', 'u8', 'f2', 'f4', 'f8', 'g', 'c8', 'c16',
+    'm8[s]', 'M8[s]',
+]  # fmt: skip
+LOSSY_TARGETS = [
+    np.int8, np.uint8, np.int16, np.uint16, np.int32, np.uint32, np.int64, np.uint64, int,
+    '>i2', '>u8', float, np.float16, np.float32, np.float64, np.longdouble, '>f2', '>f4',
+    np.complex64, bool,
+]  # fmt: skip
+FLOAT32_MAX = float(np.finfo(np.float32).max)
+LOSSY_VALUES = [
+    0, -1, 127, 128, -129, 255, 256, 32767, 32768, 65519, 65520, 65535, -65520,
+    2**31 - 1, 2**31, 2**32, 2**53 + 1, 2**63 - 1, 2**63, 2**64 - 1, -(2**63), 1.5, np.nan,
+    np.inf, -np.inf, FLOAT32_MAX, math.nextafter(FLOAT32_MAX, math.inf), -1e300, 1e300, 1e-320,
+    1 + 2j, 3 + 0j, 1e300 + 0j, 1.5 + 0j, complex(1, np.nan), complex(np.inf, 0), 'NaT',
+]  # fmt: skip
+
+
+def lossy_arrays(dtype):
+    """Return one-element arrays of the values that a dtype holds."""
+    arrays = []
+    for value in LOSSY_VALUES:
+        is_nat, is_complex = value == 'NaT', isinstance(value, complex)
+        if is_nat != (dtype.kind in 'mM' and is_nat) or (is_complex and dtype.kind != 'c'):
+            continue
+        if dtype.kind in 'biumM' and not is_nat and not isinstance(value, int):
+            continue
+        try:
+            with np.errstate(over='ignore'):
+                array = np.array([value], dtype=dtype)
+        except (OverflowError, ValueError):
+            continue
+        if dtype.kind != 'b' or value in (0, 1):
+            arrays.append(array)
+    return arrays
+
+
+@pytest.mark.parametrize('order', ['=', 'S'])
+@pytest.mark.parametrize('char', LOSSY_SOURCES)
+def test_dtype_out_agrees_on_every_source_dtype(char, order, pure):
+    dtype = np.dtype(char).newbyteorder(order)
+    fast, slow = pyvista_validation.validate_array, pure.validate_array
+    for array in lossy_arrays(dtype):
+        inputs = [array, array.reshape(()), array[0]]
+        if order == '=' and dtype.kind in 'biufc':
+            listed = array.tolist()
+            inputs += [listed, tuple(listed), listed[0]]
+        count = len(inputs)
+        inputs.append(np.append(np.zeros(40, dtype), array))
+        inputs.append(np.ma.masked_array(np.append(array, array), mask=[True, False]))
+        for index, values in enumerate(inputs):
+            outputs = [{}, {'to_list': True}, {'to_tuple': True}][: 3 if index < count else 1]
+            for dtype_out in LOSSY_TARGETS:
+                kwargs = {'dtype_out': dtype_out, 'must_be_real': False}
+                for output in outputs:
+                    assert_same(fast, slow, values, must_be_finite=False, **kwargs, **output)
+                if np.ndim(values) == 0:
+                    assert_same(
+                        pyvista_validation.validate_number, pure.validate_number, values, **kwargs
+                    )
+
+
+@pytest.mark.parametrize('value', [1.0, 1e38, FLOAT32_MAX, 3.5e38, -1e300, np.inf, np.nan])
+@pytest.mark.parametrize('dtype_out', [np.float32, 'float32', '>f4', np.float16, np.float64])
+def test_float_dtype_out_agrees_on_every_layout(value, dtype_out, pure):
+    tiled = np.full((2, 3), value)
+    last = np.zeros(5000)
+    last[-1] = value
+    middle = np.zeros(9000)
+    middle[4500] = value
+    arrays = [
+        tiled, np.asfortranarray(tiled), tiled[:, ::2], np.broadcast_to(value, (3, 2)), last,
+        middle, NdarraySubclass(tiled), np.asfortranarray(middle.reshape(3, -1)),
+        tiled.astype('>f8'), np.float64(value), np.array(value),
+    ]  # fmt: skip
+    for array in arrays:
+        assert_same(
+            pyvista_validation.validate_array, pure.validate_array, array,
+            dtype_out=dtype_out, must_be_finite=False,
+        )  # fmt: skip
+        with np.errstate(under='raise'):
+            assert_same(
+                pyvista_validation.validate_array, pure.validate_array, array * 1e-320,
+                dtype_out=dtype_out, must_be_finite=False,
+            )  # fmt: skip
+
+
+ROUNDED_INTEGERS = [2**53 + 1, -(2**53) - 1, 2**53, 2**63 - 1, 2**63, 2**64 - 1, -(2**63), 2**64]
+ROUNDED_FLOATS = [1.0, 1.5, -3.0, 2.0**63, np.nan, np.inf, np.float32(2.0)]
+
+
+@pytest.mark.parametrize('integer', [*ROUNDED_INTEGERS, np.uint64(2**53 + 1), True])
+@pytest.mark.parametrize('dtype_out', [None, np.int32, np.int64, np.uint64, int, '>i8', 'u8'])
+def test_dtype_out_agrees_on_integers_float64_rounds(integer, dtype_out, pure):
+    fast, slow = pyvista_validation.validate_array, pure.validate_array
+    for number in ROUNDED_FLOATS:
+        sequences = [
+            [integer, number], [number, integer], (integer, number, 7), [[integer], [number]],
+            [[number, integer], [integer, 3]], [integer, -1, number],
+        ]  # fmt: skip
+        for values in sequences:
+            for output in ({}, {'to_list': True}, {'to_tuple': True}):
+                for extra in ({}, {'must_be_integer': True}, {'reshape_to': -1}):
+                    kwargs = {'dtype_out': dtype_out, **output, **extra}
+                    assert_same(fast, slow, values, must_be_finite=False, **kwargs)
+            if dtype_out is not None:
+                assert_same(
+                    pyvista_validation.validate_arrayN_unsigned, pure.validate_arrayN_unsigned,
+                    values, dtype_out=dtype_out,
+                )  # fmt: skip
+
+
+def test_dtype_out_that_equals_another_object_agrees(pure):
+    fast, slow = pyvista_validation.validate_array, pure.validate_array
+    for dtype_out in (True, 1, 1.0, np.int8(1), np.uint8(1), np.float16(1), np.float32(1)):
+        for values in ([1.5], [1.5, 300], [-1, 300.7], [1.0, 2.0], [1e300], np.array([1e10])):
+            assert_same(fast, slow, values, dtype_out=dtype_out)
