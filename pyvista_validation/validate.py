@@ -2570,7 +2570,7 @@ def _reports_overflow() -> bool:
                 np.array([value]).astype(target)
         except FloatingPointError:
             continue
-        return False
+        return False  # pragma: no cover - NumPy versions that do not report it
     return True
 
 

@@ -52,58 +52,6 @@ static inline double bound_double(const bound *b)
     return b->kind == BOUND_INT ? (double)b->i : b->kind == BOUND_UINT ? (double)b->u : b->d;
 }
 
-/* x >= low (or > with strict) for each element category, promoting as NumPy does. */
-static inline int dbl_ge(double x, const bound *b, int strict)
-{
-    double v = bound_double(b);
-    return strict ? x > v : x >= v;
-}
-static inline int dbl_le(double x, const bound *b, int strict)
-{
-    double v = bound_double(b);
-    return strict ? x < v : x <= v;
-}
-static inline int i64_ge(npy_int64 x, const bound *b, int strict)
-{
-    if (b->kind == BOUND_INT) {
-        return strict ? x > b->i : x >= b->i;
-    }
-    if (b->kind == BOUND_UINT) {
-        return x < 0 ? 0 : strict ? (npy_uint64)x > b->u : (npy_uint64)x >= b->u;
-    }
-    return dbl_ge((double)x, b, strict);
-}
-static inline int i64_le(npy_int64 x, const bound *b, int strict)
-{
-    if (b->kind == BOUND_INT) {
-        return strict ? x < b->i : x <= b->i;
-    }
-    if (b->kind == BOUND_UINT) {
-        return x < 0 ? 1 : strict ? (npy_uint64)x < b->u : (npy_uint64)x <= b->u;
-    }
-    return dbl_le((double)x, b, strict);
-}
-static inline int u64_ge(npy_uint64 x, const bound *b, int strict)
-{
-    if (b->kind == BOUND_INT) {
-        return b->i < 0 ? 1 : strict ? x > (npy_uint64)b->i : x >= (npy_uint64)b->i;
-    }
-    if (b->kind == BOUND_UINT) {
-        return strict ? x > b->u : x >= b->u;
-    }
-    return dbl_ge((double)x, b, strict);
-}
-static inline int u64_le(npy_uint64 x, const bound *b, int strict)
-{
-    if (b->kind == BOUND_INT) {
-        return b->i < 0 ? 0 : strict ? x < (npy_uint64)b->i : x <= (npy_uint64)b->i;
-    }
-    if (b->kind == BOUND_UINT) {
-        return strict ? x < b->u : x <= b->u;
-    }
-    return dbl_le((double)x, b, strict);
-}
-
 /* A bound as one element category sees it, so that the loops compare without branching. */
 typedef struct {
     enum { L_NONE, L_ALWAYS, L_NEVER, L_INT, L_UINT, L_DBL } kind;
@@ -426,7 +374,7 @@ NPY_NOINLINE int values_run(int typenum, const char *p, npy_intp n, npy_intp ste
         case NPY_HALF: return check_half((const npy_uint16 *)p, n, step, s);
         case NPY_FLOAT: return check_float((const npy_float *)p, n, step, s);
         case NPY_DOUBLE: return check_double((const npy_double *)p, n, step, s);
-        default: return -1;
+        default: return -1; /* GCOV_EXCL_LINE */
     }
 }
 
@@ -634,10 +582,11 @@ static int bounds_ordered(const bound *low, const bound *high)
     if (low->kind == BOUND_DOUBLE || high->kind == BOUND_DOUBLE) {
         return bound_double(low) <= bound_double(high);
     }
-    if (low->kind == BOUND_INT) {
-        return i64_le(low->i, high, 0);
+    /* A bound is unsigned only beyond the int64 range */
+    if (low->kind != high->kind) {
+        return high->kind == BOUND_UINT;
     }
-    return u64_le(low->u, high, 0);
+    return low->kind == BOUND_INT ? low->i <= high->i : low->u <= high->u;
 }
 
 /* _validate_real_value: a real scalar as a bound. 1, or 0 when Python would raise. */
@@ -801,7 +750,7 @@ static int sorted_run(int typenum, const char *p, npy_intp n, npy_intp step, int
         case NPY_FLOAT: return sorted_float((const npy_float *)p, n, step, mode);
         case NPY_DOUBLE: return sorted_double((const npy_double *)p, n, step, mode);
         case NPY_LONGDOUBLE: return sorted_longdouble((const npy_longdouble *)p, n, step, mode);
-        default: return -1;
+        default: return -1; /* GCOV_EXCL_LINE */
     }
 }
 
@@ -945,7 +894,7 @@ static int unique_in_bitmap(const char *data, npy_intp n, int typenum, size_t it
     }
     unsigned char *seen = PyMem_Calloc((size_t)(span / 8) + 1, 1);
     if (seen == NULL) {
-        return -1;
+        return -1; /* GCOV_EXCL_LINE */
     }
     int unique = 1;
     EACH(npy_uint64 at = x - low; unsigned char bit = (unsigned char)(1u << (at & 7));
@@ -1002,9 +951,9 @@ static int unique_ok(PyArrayObject *array, int equal_nan)
     }
     /* Sorting puts equal elements side by side, with every NaN at the end */
     if (PyArray_Sort((PyArrayObject *)sorted, 0, NPY_QUICKSORT) < 0) {
-        PyErr_Clear();
-        Py_DECREF(sorted);
-        return -1;
+        PyErr_Clear(); /* GCOV_EXCL_LINE */
+        Py_DECREF(sorted); /* GCOV_EXCL_LINE */
+        return -1; /* GCOV_EXCL_LINE */
     }
     const char *p = PyArray_BYTES((PyArrayObject *)sorted);
     size_t itemsize = (size_t)PyArray_ITEMSIZE(array);
@@ -1093,7 +1042,7 @@ static int find_default_int(void)
     PyObject *array = zero == NULL ? NULL : PyArray_FromAny(zero, NULL, 0, 0, 0, NULL);
     Py_XDECREF(zero);
     if (array == NULL) {
-        return -1;
+        return -1; /* GCOV_EXCL_LINE */
     }
     default_int = PyArray_TYPE((PyArrayObject *)array);
     default_int_is_narrow = PyArray_ITEMSIZE((PyArrayObject *)array) == 4;
