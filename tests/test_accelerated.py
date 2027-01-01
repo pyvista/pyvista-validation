@@ -953,6 +953,71 @@ def read_only(array):
     return array
 
 
+def layouts(values, dtype):
+    """Return arrays of the values in each memory layout a fast path tells apart."""
+    array = np.array(values, dtype=dtype)
+    swapped = array.astype(array.dtype.newbyteorder())
+    doubled = np.repeat(array, 2)
+    return [
+        array, array[::-1], doubled[::2], swapped, read_only(array), unaligned(values, dtype),
+        packed(values, dtype), np.broadcast_to(array[:1], (3,)), array.reshape(1, -1),
+        np.asfortranarray(np.stack([array, array])), np.stack([array, array]).T,
+        np.stack([array, array])[:, ::-1], NdarraySubclass(array), np.array(array[0]),
+        array[:0], array[:1],
+    ]  # fmt: skip
+
+
+DEFAULT_INT = np.array(0).dtype.type
+CAST_ARRAYS = [
+    *layouts([1.0, 2.0, 3.0], 'f8'), *layouts([1, 2, 3], 'i8'), *layouts([1.5, -0.0, 3.0], 'f8'),
+    *layouts([1, 2, 3], 'i4'), *layouts([1, 2, 3], 'u8'), *layouts([1.0, 2.0, 3.0], 'f4'),
+    np.array([2.0**63, 1.0]), np.array([-(2.0**63), 1.0]), np.array([np.nan, 1.0]),
+    np.array([np.inf, 1.0]), np.array([2.0**53 + 2, -0.0]), np.array([2**62, -(2**63)]),
+    np.array([2**53 + 1, 2**63 - 1]), np.arange(64.0), np.arange(65.0), np.arange(64),
+    np.arange(65), np.arange(64.0)[::-1], np.arange(6.0).reshape(2, 3), np.array([1, 2, 3], 'q'),
+    np.array([1, 2, 3], 'l'), np.array([1.0, 2.0], dtype=np.dtype('f8', metadata={'unit': 'm'})),
+]  # fmt: skip
+CAST_TARGETS = [
+    float, int, np.float64, np.int64, DEFAULT_INT, np.longlong, np.intp, np.uint8, np.float32,
+    'f8', 'i8', np.dtype('f8'), np.dtype('i8'), np.dtype('>f8'), np.dtype('>i8'), np.dtype('q'),
+    np.dtype('f8', metadata={'unit': 's'}), np.dtype('i8', metadata={'unit': 's'}),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize('dtype_out', CAST_TARGETS, ids=repr)
+@pytest.mark.parametrize('output', [{}, {'to_list': True}, {'to_tuple': True}, {'copy': True}])
+def test_dtype_out_cast_agrees(dtype_out, output, pure):
+    for array in CAST_ARRAYS:
+        for checks in ({}, {'must_be_integer': True}, {'must_be_finite': True, 'as_any': False}):
+            assert_identical(
+                pyvista_validation.validate_array, pure.validate_array, array,
+                dtype_out=dtype_out, **checks, **output,
+            )  # fmt: skip
+
+
+@pytest.mark.parametrize('dtype_out', [np.dtype('f8', metadata={'unit': 's'}), float, int])
+@pytest.mark.parametrize('values', [[1, 2, 3], [1.0, 2.0, 3.0]])
+def test_dtype_out_cast_keeps_the_dtype_given(dtype_out, values, pure):
+    array = np.array(values)
+    expected = pure.validate_array(array, dtype_out=dtype_out)
+    actual = pyvista_validation.validate_array(array, dtype_out=dtype_out)
+    assert actual.dtype.metadata == expected.dtype.metadata
+    assert (actual is array) == (expected is array)
+
+
+def test_abstract_dtype_out_agrees(pure):
+    # NumPy before 2.3 warns each time it reads an abstract scalar type as a dtype
+    for array in (np.array([1.0, 2.0]), np.array([1, 2]), np.array([1.5, 2.0])):
+        for dtype_out in (np.floating, np.integer, np.number):
+            for checks in ({}, {'must_be_integer': True}, {'must_be_finite': True}):
+                kwargs = {'dtype_out': dtype_out, **checks}
+                fast = outcome(pyvista_validation.validate_array, array, **kwargs)
+                slow = outcome(pure.validate_array, array, **kwargs)
+                assert fast[0] == slow[0]
+                if slow[0] == 'returned':
+                    assert {w[0] for w in fast[-1]} == {w[0] for w in slow[-1]}
+
+
 RANGES = [
     [0.0, 100.0], [0, 100], [1, 50], [1.0, 50.0], [1, 50.0], [0.0, np.inf], [-np.inf, 100.0],
     [-np.inf, np.inf], [0, 2**63 - 1], [0, 2**64 - 1], [-(2**63), 0], [0.5, 50.5], [0, 255],
@@ -1081,3 +1146,78 @@ def test_value_checks_agree_on_strided_arrays(dtype, shape, pure):
             name = rng.choice(['check_finite', 'check_nonnegative', 'check_integer'])
             assert_identical(getattr(pyvista_validation, name), getattr(pure, name), view)
             assert_identical(pyvista_validation.check_range, pure.check_range, view, [1, 50])
+
+
+@pytest.mark.parametrize(
+    'dtype_out', [None, int, np.int64, np.uint8, np.uint64, 'i8', np.int32, float, bool, 'bogus']
+)
+def test_unsigned_range_agrees(dtype_out, pure):
+    kwargs = {} if dtype_out is None else {'dtype_out': dtype_out}
+    values = [
+        2, (0, 1, 2), (0.0, 1.0, 2.0), [0, -1], [0, 1.5], [0, 255], [0, 256], [2**31], [2**63 - 1],
+        [2**63], [2**64 - 1], [2**64], [2.0**63], np.array([0, 1, 2]), np.array([0, 300], 'u2'),
+        np.array([2**63], 'u8'), np.array([1.0, np.nan]), DEFAULT_INT(3), [], 2**70,
+    ]  # fmt: skip
+    for value in values:
+        for output in ({}, {'to_list': True}, {'to_tuple': True}):
+            assert_identical(
+                pyvista_validation.validate_arrayN_unsigned, pure.validate_arrayN_unsigned, value,
+                **kwargs, **output,
+            )  # fmt: skip
+
+
+STRICT_SPECS = [
+    True, {'strict': True}, {'strict': True, 'ascending': False}, {'strict': True, 'axis': 0},
+    {'strict': True, 'axis': None}, {'strict': True, 'axis': -1},
+]  # fmt: skip
+
+
+@pytest.mark.parametrize('dtype', ['f8', 'f4', 'f2', 'i8', 'u1', '?', 'g', '>f8', '>i8'])
+@pytest.mark.parametrize(
+    'values', [[1, 2, 3, 4], [4, 3, 2, 1], [1, 2, 2, 3], [1, 3, 2, 4], [1], [], [0, 1]]
+)
+def test_sorted_then_unique_agrees(dtype, values, pure):
+    array = np.array(values).astype(dtype)
+    arrays = [
+        array,
+        array[::-1],
+        array.reshape(1, -1),
+        array.reshape(-1, 1),
+        NdarraySubclass(array),
+    ]
+    if array.dtype.kind == 'f' and array.size > 1:
+        nans = np.array([np.nan, np.nan], dtype=array.dtype)
+        arrays += [np.concatenate([array, nans[:1]]), np.concatenate([array, nans])]
+    for candidate in arrays:
+        for must_be_sorted in STRICT_SPECS:
+            assert_identical(
+                pyvista_validation.validate_array, pure.validate_array, candidate,
+                must_be_sorted=must_be_sorted, must_be_unique=True, must_be_real=False,
+            )  # fmt: skip
+
+
+FINITE_EXTRAS = [
+    {}, {'must_be_integer': True}, {'must_be_sorted': True}, {'must_be_unique': True},
+    {'must_be_sorted': {'ascending': False}}, {'must_be_nonnegative': True},
+    {'must_be_in_range': [0, 100]}, {'to_list': True},
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    'dtype_out', [int, np.int64, np.uint8, np.uint64, np.dtype('i8'), 'i4', np.int8]
+)
+@pytest.mark.parametrize('bad', [None, np.nan, np.inf, -np.inf, 0.5, -1.0, 300.0, 2.0**63])
+def test_finite_check_with_integer_dtype_out_agrees(dtype_out, bad, pure):
+    for dtype in ('f8', 'f4', 'f2', 'g', '>f8'):
+        for size in (3, 5000):
+            array = (np.arange(size) % 50 + 1).astype(dtype)
+            if bad is not None:
+                with np.errstate(all='ignore'):
+                    array[size // 2] = bad
+            for extra in FINITE_EXTRAS:
+                if 'must_be_sorted' in extra and not array.dtype.isnative:
+                    continue
+                assert_identical(
+                    pyvista_validation.validate_array, pure.validate_array, array,
+                    must_be_finite=True, dtype_out=dtype_out, **extra,
+                )  # fmt: skip

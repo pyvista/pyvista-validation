@@ -919,12 +919,18 @@ static int unique_in_bitmap(const char *data, npy_intp n, int typenum, size_t it
     return unique;
 }
 
+/* Whether unique_ok decides for the array's dtype instead of falling back. */
+static int unique_supported(PyArrayObject *array)
+{
+    return values_supported(PyArray_TYPE(array)) && PyArray_ISNOTSWAPPED(array);
+}
+
 /* check_unique: whether no two elements are equal, NaN equal to NaN with `equal_nan`. 1, 0,
  * or -1 to fall back. */
 static int unique_ok(PyArrayObject *array, int equal_nan)
 {
     int typenum = PyArray_TYPE(array);
-    if (!values_supported(typenum) || !PyArray_ISNOTSWAPPED(array)) {
+    if (!unique_supported(array)) {
         return -1;
     }
     npy_intp n = PyArray_SIZE(array);

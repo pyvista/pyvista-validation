@@ -192,6 +192,11 @@ LARGE_CHECKS: dict[str, dict[str, object]] = {
     'must_be_unique': {'must_be_unique': True},
     'must_be_in_range': {'must_be_in_range': [0, N]},
     'must_be_finite must_be_in_range': {'must_be_finite': True, 'must_be_in_range': [0, N]},
+    'must_be_sorted strict must_be_unique': {
+        'must_be_sorted': {'strict': True},
+        'must_be_unique': True,
+    },
+    'must_be_finite dtype_out int': {'must_be_finite': True, 'dtype_out': int},
     'dtype_out float32': {'dtype_out': np.float32},
     'copy': {'copy': True},
     'to_list': {'to_list': True},
@@ -209,6 +214,25 @@ for option in ('must_be_finite', 'must_be_in_range', 'must_be_finite must_be_in_
     )
 
 # The options of validate_array that are settled without an array, or without a second one.
+INT_ARRAY = np.array([1, 2, 3])
+WHOLE = np.array([1.0, 2.0, 3.0])
+passes(
+    'validate_array dtype_out float: int64 array', pv.validate_array, INT_ARRAY, dtype_out=float
+)
+passes('validate_array dtype_out int: int64 array', pv.validate_array, INT_ARRAY, dtype_out=int)
+passes(
+    'validate_array dtype_out np.int64: int64 array',
+    pv.validate_array,
+    INT_ARRAY,
+    dtype_out=np.int64,
+)
+passes(
+    'validate_array dtype_out int must_be_integer: array',
+    pv.validate_array,
+    WHOLE,
+    dtype_out=int,
+    must_be_integer=True,
+)
 passes(
     'validate_array must_have_ndim list: tuple', pv.validate_array, VECTOR, must_have_ndim=[1, 2]
 )
