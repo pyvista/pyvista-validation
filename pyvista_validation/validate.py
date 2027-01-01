@@ -795,10 +795,10 @@ def validate_array(
     dtype_out : DTypeLike, optional
         Set the data-type of the returned array. By default, the
         ``dtype`` is inferred from the input data. Values that an integer
-        type cannot hold, including NaN, raise a ``ValueError``. Fractional
-        values are truncated toward zero. With ``to_list`` or ``to_tuple``
-        and either no ``dtype_out`` or the builtin ``int``, integers beyond
-        64 bits are returned unchanged.
+        type cannot hold, including NaN and fractional values, raise a
+        ``ValueError``. With ``to_list`` or ``to_tuple`` and either no
+        ``dtype_out`` or the builtin ``int``, integers beyond 64 bits are
+        returned unchanged.
 
     as_any : bool, default: True
         Allow subclasses of ``np.ndarray`` to pass through. Otherwise, a
@@ -941,11 +941,15 @@ def validate_array(
     elif dtype_out is not None and not (
         dtype_out is int and arr_out.dtype.kind == 'u' and (to_tuple or to_list)
     ):
-        limits = None if dtype_out is float else _integer_limits(dtype_out)
-        if limits is not None:
-            _check_integer_fits(arr_out, limits, dtype_out, name)
-        # Copy was done earlier, so don't do it again here
-        arr_out = _astype(arr_out, dtype_out)
+        if (
+            dtype_out is not float
+            and arr_out.dtype.kind in 'fiu'
+            and (dtype_out is int or _integer_limits(dtype_out) is not None)
+        ):
+            arr_out = _astype_integer(arr_out, dtype_out, name)
+        else:
+            # Copy was done earlier, so don't do it again here
+            arr_out = _astype(arr_out, dtype_out)
     if to_tuple:
         return _cast_to_tuple(arr_out)
     if to_list:
@@ -2444,6 +2448,39 @@ def _exact_integers(
 def _astype(array: npt.NDArray[_AnyScalar], dtype: _DTypeLike, /) -> npt.NDArray[_AnyScalar]:
     """Cast an array to a dtype without copying, typing what NumPy leaves as ``Any``."""
     return cast('npt.NDArray[_AnyScalar]', array.astype(dtype, copy=False))
+
+
+def _supports_same_value() -> bool:
+    """Return whether NumPy can cast with ``casting='same_value'``."""
+    try:
+        np.empty(0).astype(int, casting='same_value')
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+_SAME_VALUE = _supports_same_value()
+
+
+def _astype_integer(
+    array: npt.NDArray[_AnyScalar], dtype: _DTypeLike, name: str, /
+) -> npt.NDArray[_AnyScalar]:
+    """Cast a real array to an integer dtype without copying, raising if any value would change."""
+    if _SAME_VALUE and type(array) is np.ndarray:
+        try:
+            out = array.astype(dtype, casting='same_value', copy=False)
+        except ValueError:
+            pass
+        else:
+            return cast('npt.NDArray[_AnyScalar]', out)
+    else:
+        with np.errstate(invalid='ignore'):
+            changed = _astype(array, dtype)
+        if bool(np.all(np.ma.filled(changed == array, fill_value=True))):
+            return changed
+    _check_integer_fits(array, cast('_Limits', _integer_limits(dtype)), dtype, name)
+    msg = f'{name} values must all be integers to have dtype {_dtype_of(dtype).name}.'
+    raise ValueError(msg)
 
 
 def _validate_any(arr: _AnyArrayLikeOrScalar, /, **kwargs: Unpack[_AllKwargs]) -> _AnyArrayOut:

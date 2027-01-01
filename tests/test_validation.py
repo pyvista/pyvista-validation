@@ -2789,13 +2789,39 @@ def test_dtype_out_rejects_values_beyond_an_integer_dtype(dtype_out, values, lim
 
 
 @pytest.mark.parametrize('dtype_out', [int, np.int8, np.uint64])
-def test_dtype_out_integer_truncates_and_rejects_nan(dtype_out):
-    assert validate_array([-0.9, 1.9, 127.9], dtype_out=dtype_out).tolist() == [0, 1, 127]
+def test_dtype_out_integer_rejects_fractions_and_nan(dtype_out):
+    assert validate_array([0.0, 1.0, 127.0], dtype_out=dtype_out).tolist() == [0, 1, 127]
+    match = 'x values must all be integers to have dtype'
+    for values in ([0.0, 1.9], np.array([127.5]), np.ma.masked_array([1.5, 2.0])):
+        with pytest.raises(ValueError, match=match):
+            validate_array(values, dtype_out=dtype_out, name='x')
+        with pytest.raises(ValueError, match=match):
+            validate_array(values, dtype_out=dtype_out, to_tuple=True, name='x')
+    with pytest.raises(ValueError, match=match):
+        validate_number(1.5, dtype_out=dtype_out, name='x')
+    masked = np.ma.masked_array([1.5, 2.0], mask=[True, False])
+    assert validate_array(masked, dtype_out=dtype_out)[1] == 2
     match = 'x values must not be NaN to have dtype'
     with pytest.raises(ValueError, match=match):
         validate_array([1.0, np.nan], dtype_out=dtype_out, must_be_finite=False, name='x')
     with pytest.raises(ValueError, match='x values must all be less than or equal to'):
         validate_array([np.inf], dtype_out=dtype_out, must_be_finite=False, name='x')
+
+
+def test_dtype_out_integer_without_the_same_value_cast(monkeypatch):
+    from pyvista_validation import validate as module
+
+    monkeypatch.setattr(module, '_SAME_VALUE', False)
+    assert module.validate_array(np.array([1.0, 2.0]), dtype_out=np.int8).tolist() == [1, 2]
+    assert module.validate_array(np.array([300]), dtype_out=np.uint16).dtype == np.uint16
+    with pytest.raises(ValueError, match='x values must all be integers to have dtype int8'):
+        module.validate_array(np.array([1.5]), dtype_out=np.int8, name='x')
+    with pytest.raises(ValueError, match='less than or equal to 127 to have dtype int8'):
+        module.validate_array(np.array([300.0]), dtype_out=np.int8)
+    with pytest.raises(ValueError, match='greater than or equal to 0 to have dtype uint64'):
+        module.validate_array(np.array([-1]), dtype_out=np.uint64)
+    with pytest.raises(ValueError, match='must not be NaN to have dtype int64'):
+        module.validate_array(np.array([np.nan]), dtype_out=np.int64, must_be_finite=False)
 
 
 def test_dtype_out_float_is_not_range_checked():

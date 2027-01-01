@@ -144,7 +144,8 @@ static int integer_cast_ok(PyObject *input, PyArrayObject *array, PyObject *dtyp
     }
     values_spec spec = {0, 0, 0, 1, 1};
     if (PyTypeNum_ISFLOAT(from)) {
-        /* A float is truncated toward zero, so the bounds are the integers one step outside */
+        /* A float must be a whole number strictly inside the integers one step outside */
+        spec.integer = 1;
         double span = ldexp(1.0, is_unsigned ? bits : bits - 1);
         spec.low.kind = spec.high.kind = BOUND_DOUBLE;
         spec.low.d = is_unsigned ? -1.0 : (bits == 64 ? -span : -span - 1.0);
@@ -227,13 +228,16 @@ static PyObject *small_core(PyObject *const *a, small *s, values_spec *spec, int
 
     int integer = s->integer;
     if (to_int) {
-        /* Within int32 every platform's `int` holds the value and truncation is defined */
+        /* Within int32 every platform's `int` holds a whole number */
         for (npy_intp k = 0; k < s->n; k++) {
             if (!(s->d[k] > -2147483649.0 && s->d[k] < 2147483648.0)) {
                 return NULL;
             }
             if (!integer) {
                 s->i[k] = (npy_int64)s->d[k];
+                if ((double)s->i[k] != s->d[k]) {
+                    return NULL;
+                }
             }
         }
         integer = 1;
