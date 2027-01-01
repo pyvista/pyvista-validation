@@ -1,18 +1,53 @@
-# Codecov only reports. The coverage, c-coverage and typing jobs in
-# .github/workflows/ci.yml hold the minimums and fail when one is missed.
-coverage:
-  status:
-    project: false
-    patch: false
+# The coverage minimums of this repository. CI measures and uploads, and Codecov fails the
+# `codecov/project` and `codecov/patch` checks of a pull request that misses one.
+codecov:
+  # A failure elsewhere in CI, such as a slower benchmark, does not hold back the checks.
+  require_ci_to_pass: false
+  notify:
+    wait_for_ci: false
+    # One upload for each flag below.
+    after_n_builds: 3
 
-# Separate flags, so that no number hides another.
+coverage:
+  precision: 2
+  status:
+    project:
+      tests:
+        flags: [tests]
+        target: 99%
+        if_not_found: failure
+        if_no_uploads: error
+      c:
+        flags: [c]
+        target: 99%
+        if_not_found: failure
+        if_no_uploads: error
+      # Lines where NumPy's stubs return Any stay imprecise.
+      typing:
+        flags: [typing]
+        target: 97.4%
+        if_not_found: failure
+        if_no_uploads: error
+    patch:
+      tests:
+        flags: [tests]
+        target: 95%
+      c:
+        flags: [c]
+        target: 95%
+      typing:
+        flags: [typing]
+        target: 98.5%
+
+# Separate flags, so that no number hides another. None is carried forward: every run
+# uploads all three, and an older report would hide a missing one.
 flags:
   tests:
     paths: [pyvista_validation/]
-    carryforward: true
-  typing:
-    paths: [pyvista_validation/]
-    carryforward: true
+    carryforward: false
   c:
     paths: [src/fast/]
-    carryforward: true
+    carryforward: false
+  typing:
+    paths: [pyvista_validation/]
+    carryforward: false

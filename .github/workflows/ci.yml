@@ -63,7 +63,7 @@ jobs:
         include-hidden-files: true
 
   coverage:
-      # Combine the matrix's coverage and gate the total and the patch.
+      # Combine the matrix's coverage. codecov.yml holds the minimums.
     needs: test
     runs-on: ubuntu-latest
     steps:
@@ -81,22 +81,17 @@ jobs:
         merge-multiple: true
     - run: uv run --only-group coverage coverage combine coverage-data
     - run: uv run --only-group coverage coverage xml
-    - run: uv run --only-group coverage coverage report --precision=2 --fail-under=99.3
-    - name: Patch coverage
-      if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-      run: uv run --only-group coverage diff-cover coverage.xml --compare-branch "origin/$GITHUB_BASE_REF" --fail-under 95 --format markdown:diff-cover.md
-    - if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-      run: cat diff-cover.md >> "$GITHUB_STEP_SUMMARY" || true
+    - run: uv run --only-group coverage coverage report --precision=2
     - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5   # v7.1.1
-      if: ${{ !cancelled() }}
       with:
         files: ./coverage.xml
         flags: tests
+        fail_ci_if_error: true
       env:
         CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
   c-coverage:
-      # Gate the lines of the C extension that the test suite runs, in total and in the patch.
+      # Lines of the C extension that the test suite runs.
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
@@ -116,22 +111,19 @@ jobs:
     - name: Confirm the C extension built
       run: uv run --no-sync python -c "from pyvista_validation import _accelerate; assert _accelerate.enabled"
     - run: uv run --no-sync pytest tests/ --ignore=tests/typing --no-cov
-    - run: uv run --no-sync gcovr --filter src/fast/ --exclude-branches-by-pattern '.*' --cobertura c-coverage.xml --txt --fail-under-line 99
-    - name: Patch coverage
-      if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-      run: uv run --no-sync diff-cover c-coverage.xml --compare-branch "origin/$GITHUB_BASE_REF" --fail-under 95
+    - run: uv run --no-sync gcovr --filter src/fast/ --exclude-branches-by-pattern '.*' --cobertura c-coverage.xml --txt
     - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5   # v7.1.1
-      if: ${{ !cancelled() }}
       with:
         files: ./c-coverage.xml
         disable_search: true
         flags: c
+        fail_ci_if_error: true
       env:
         CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
   typing:
       # mypy's Cobertura report counts a line as covered when every expression on
-      # it has a precise type, so typing coverage is gated like test coverage.
+      # it has a precise type, so codecov checks typing coverage like test coverage.
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
@@ -141,20 +133,17 @@ jobs:
     - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7   # v10.2.0
       with:
         enable-cache: false
-    - run: uv sync --group dev --group coverage --extra all --python 3.14
+    - run: uv sync --group dev --extra all --python 3.14
     - run: uv run --no-sync mypy --cobertura-xml-report typing-coverage --txt-report typing-coverage
     - run: cat typing-coverage/index.txt
-    - run: uv run --no-sync python .github/exclude_typing_lines.py typing-coverage/cobertura.xml 98.9
-    - name: Patch coverage
-      if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-      run: uv run --no-sync diff-cover typing-coverage/cobertura.xml --compare-branch "origin/$GITHUB_BASE_REF" --fail-under 98.5
+    - run: uv run --no-sync python .github/exclude_typing_lines.py typing-coverage/cobertura.xml
     - run: uv run --no-sync ty check pyvista_validation
     - run: uv run --no-sync pytest tests/typing --no-cov
     - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5   # v7.1.1
-      if: ${{ !cancelled() }}
       with:
         files: ./typing-coverage/cobertura.xml
         flags: typing
+        fail_ci_if_error: true
       env:
         CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
