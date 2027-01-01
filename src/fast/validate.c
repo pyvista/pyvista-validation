@@ -750,18 +750,17 @@ static PyObject *fast_validate_array3(PyObject *const *args, Py_ssize_t nargs, P
 
 static const int DIMENSIONALITY_FIXED[] = {A_SHAPE, A_RESHAPE, A_INTEGER};
 
-/* A dimensionality alias such as '2D' as its number; NULL for anything else. */
+/* The number of the alias '0D', '1D', '2D' or '3D'; NULL for anything else. */
 static PyObject *dimensionality_alias(PyObject *text)
 {
-    Py_ssize_t length = PyUnicode_GetLength(text);
-    if (length < 1 || length > 2) {
+    if (PyUnicode_GetLength(text) != 2) {
         return NULL;
     }
     Py_UCS4 digit = PyUnicode_ReadChar(text, 0);
-    if (digit < '0' || digit > '9' || (length == 2 && PyUnicode_ReadChar(text, 1) != 'D')) {
+    if (digit < '0' || digit > '3' || PyUnicode_ReadChar(text, 1) != 'D') {
         return NULL;
     }
-    return PyLong_FromLong(digit - '0');
+    return PyLong_FromLong((long)(digit - '0'));
 }
 
 static PyObject *fast_validate_dimensionality(PyObject *const *args, Py_ssize_t nargs,

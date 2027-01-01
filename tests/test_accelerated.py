@@ -998,6 +998,25 @@ def test_must_be_sorted_agrees(must_be_sorted, pure):
             )  # fmt: skip
 
 
+DIMENSIONALITIES = [
+    '0D', '1D', '2D', '3D', '4D', '9D', '0D3', '1D2', 'D2', '2DD', ' 2D', '2D ', '+2D', '2', '٣D',
+    '99999999999999999999D', '2d', 'D', '', np.str_('2D'), ['2D'], ['2D', '1D'], [['3D']],
+    np.array('1D'), np.array(['0D']), ['2D', 1], b'2D', 0, 3, 4, -1, 2.0, 2.5, [3], True, None,
+]  # fmt: skip
+
+
+@pytest.mark.parametrize('dimensionality', DIMENSIONALITIES, ids=repr)
+def test_dimensionality_spellings_agree(dimensionality, pure):
+    fast, slow = pyvista_validation.validate_dimensionality, pure.validate_dimensionality
+    options = [
+        {}, {'reshape': False}, {'to_list': False}, {'must_be_in_range': [0, 10]},
+        {'dtype_out': float}, {'broadcast_to': (3,)}, {'broadcast_to': None}, {'reshape_to': ()},
+        {'reshape': False, 'reshape_to': None}, {'reshape': False, 'reshape_to': ()},
+    ]  # fmt: skip
+    for kwargs in options:
+        agree(fast, slow, dimensionality, **kwargs)
+
+
 TIME_INPUTS = [
     np.timedelta64(5, 's'),
     np.array([1, 2], dtype='timedelta64[s]'),

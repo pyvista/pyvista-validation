@@ -2222,6 +2222,10 @@ def _set_default_kwarg_mandatory(kwargs: dict[str, object], key: str, default: o
     kwargs[key] = default
 
 
+# The number each dimensionality alias stands for.
+_DIMENSIONALITY_ALIASES = {'0D': 0, '1D': 1, '2D': 2, '3D': 3}
+
+
 # fmt: off
 @overload
 def validate_dimensionality(dimensionality: Literal[0, 1, 2, 3, '0D', '1D', '2D', '3D'] | VectorLikeFloat, /, *, reshape: bool = ..., dtype_out: None = None, must_be_real: bool = ..., to_list: Literal[True] = True, to_tuple: bool = False, **kwargs: Unpack[_DimensionalityKwargs]) -> int: ...
@@ -2297,16 +2301,17 @@ def validate_dimensionality(
 
     as_array = _asarray_any(dimensionality)
     if as_array.dtype.kind == 'U':
-        # An alias such as '2D' is its number without the suffix
         try:
-            as_array = np.char.replace(as_array.astype(np.str_), 'D', '').astype(np.int64)
-        except ValueError:
+            aliases = cast('list[str]', as_array.ravel().tolist())
+            numbers = [_DIMENSIONALITY_ALIASES[alias] for alias in aliases]
+        except KeyError:
             msg = (
                 f'`{dimensionality}` is not a valid dimensionality.'
                 ' Use one of [0, 1, 2, 3, "0D", "1D", "2D", "3D"].'
             )
             raise ValueError(msg) from None
-
+        as_array = np.empty(as_array.shape, np.int64)
+        as_array.flat = numbers
     shape: _ShapeLike | list[_ShapeLike]
     if reshape:
         shape = [(), (1,)]

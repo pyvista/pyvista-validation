@@ -1303,7 +1303,7 @@ def test_validate_dimensionality(dimensionality, reshape, expected_dimensionalit
     ('dimensionality', 'message'),
     [
         (-1, 'Dimensionality values must all be greater than or equal to 0.'),
-        ('5D', 'Dimensionality values must all be less than or equal to 3.'),
+        (5, 'Dimensionality values must all be less than or equal to 3.'),
         (
             [1, 1],
             'Dimensionality has shape (2,) which is not allowed. Shape must be one of [(), (1,)].',
@@ -2130,7 +2130,7 @@ def test_validate_dimensionality_rejects_a_lowercase_alias():
 
 
 def test_validate_dimensionality_rejects_an_out_of_range_alias():
-    with pytest.raises(ValueError, match='must all be less than or equal to 3'):
+    with pytest.raises(ValueError, match='`4D` is not a valid dimensionality'):
         validate_dimensionality('4D')
 
 
@@ -3025,6 +3025,32 @@ def test_must_be_sorted_rejects_other_types(value):
     match = 'must_be_sorted must be a bool or a dict of keyword arguments for check_sorted'
     with pytest.raises(TypeError, match=match):
         validate_array([1, 2], must_be_sorted=value)
+
+
+@pytest.mark.parametrize(
+    'alias',
+    ['0D3', '1D2', 'D2', '2DD', 'DDD3DDD', ' 2D', '2D ', '+2D', '2', '٣D', '2d', '4D', '9D', ''],
+)
+@pytest.mark.parametrize('wrap', [str, np.str_, lambda text: [text], np.array], ids=repr)
+def test_validate_dimensionality_rejects_other_spellings(alias, wrap):
+    with pytest.raises(ValueError, match='is not a valid dimensionality'):
+        validate_dimensionality(wrap(alias), must_be_in_range=[0, 100])
+
+
+def test_validate_dimensionality_rejects_a_long_number_alias():
+    with pytest.raises(ValueError, match='is not a valid dimensionality'):
+        validate_dimensionality('99999999999999999999D')
+
+
+@pytest.mark.parametrize(('alias', 'expected'), [('0D', 0), ('1D', 1), ('2D', 2), ('3D', 3)])
+def test_validate_dimensionality_accepts_each_alias_in_any_container(alias, expected):
+    assert validate_dimensionality(alias) == expected
+    assert validate_dimensionality(np.str_(alias)) == expected
+    assert validate_dimensionality([alias]) == expected
+    array = validate_dimensionality(np.array(alias), to_list=False)
+    assert array.shape == ()
+    assert array.dtype == np.dtype(int)
+    assert array.base is None
 
 
 TIME_VALUES = [
