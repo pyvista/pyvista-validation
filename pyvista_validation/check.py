@@ -15,7 +15,9 @@ from collections.abc import Container
 from collections.abc import Iterable
 from collections.abc import Sequence
 from collections.abc import Sized
+import math
 import numbers
+import operator
 import reprlib
 import sys
 from types import UnionType
@@ -30,6 +32,7 @@ import numpy as np
 
 from pyvista_validation._accelerate import accelerate
 from pyvista_validation._cast_array import _cast_to_numpy
+from pyvista_validation._cast_array import _is_huge_int
 
 if sys.version_info >= (3, 13):
     from typing import TypeVar
@@ -38,6 +41,8 @@ else:
     from typing_extensions import TypeVar
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from typing import Any
     from typing import Literal
     from typing import Never
 
@@ -543,6 +548,138 @@ def _validate_real_value(scalar: float | _Scalar, name: str = 'Value') -> npt.ND
     return valid_scalar
 
 
+# The integers from which float64 no longer holds every one.
+_FLOAT64_EXACT = 2**53
+# The comparison each bound makes, by whether it is an upper bound and whether it is strict.
+_COMPARISONS: dict[tuple[bool, bool], Callable[[Any, Any], Any]] = {
+    (False, True): operator.gt,
+    (False, False): operator.ge,
+    (True, True): operator.lt,
+    (True, False): operator.le,
+}
+
+
+def _nearest_float(number: int, /) -> float:
+    """Return the float nearest an integer, infinite beyond the largest float."""
+    try:
+        return float(number)
+    except OverflowError:
+        return math.inf if number > 0 else -math.inf
+
+
+def _all_within_bound(
+    array: _ArrayLikeOrScalar, value: float | _Scalar, upper: bool, strict: bool, /
+) -> bool:
+    """Return whether every array element is on the allowed side of a real scalar bound."""
+    array_: npt.NDArray[Any] = array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
+    compare = _COMPARISONS[upper, strict]
+    bound: Any
+    valid_value: npt.NDArray[Any] | None
+    if type(value) is float or type(value) is int:
+        # A Python number is a real scalar, and no array holds an integer beyond 64 bits
+        valid_value = None if _is_huge_int(value) else np.asanyarray(value)
+        bound = value
+    else:
+        valid_value = _validate_real_value(value)
+        bound = valid_value.item()
+    within: Any = None
+    # NumPy compares exactly with a bound that float64 holds along with every integer below it
+    if valid_value is None or abs(bound) >= _FLOAT64_EXACT:
+        if valid_value is None or valid_value.dtype.char != 'g':
+            if _is_huge_int(array):
+                return bool(compare(array, bound))
+            if abs(bound) < math.inf:
+                within = _compare_exactly(array_, bound, upper=upper, strict=strict)
+        if within is None and valid_value is None:
+            valid_value = _validate_real_value(value)
+    if within is None:
+        within = compare(array_, valid_value)
+    return bool(np.all(within))
+
+
+def _compare_exactly(
+    array: npt.NDArray[Any], bound: float, /, *, upper: bool, strict: bool
+) -> Any:
+    """Compare an array with a bound NumPy would round, or return None if it compares as is."""
+    dtype = array.dtype
+    if dtype.kind in 'iu':
+        # The outermost integer allowed, moved into the dtype's own range
+        info = np.iinfo(dtype)
+        if upper:
+            limit = math.ceil(bound) - 1 if strict else math.floor(bound)
+            if limit < info.min:
+                return array < np.array([info.min], dtype=dtype)
+            return array <= np.array([min(limit, info.max)], dtype=dtype)
+        limit = math.floor(bound) + 1 if strict else math.ceil(bound)
+        if limit > info.max:
+            return array > np.array([info.max], dtype=dtype)
+        return array >= np.array([max(limit, info.min)], dtype=dtype)
+    if isinstance(bound, int) and dtype.char in '?efd':
+        # No float lies between an integer and the float nearest it
+        nearest = _nearest_float(bound)
+        if nearest != bound:
+            strict = (nearest > bound) is upper
+        return _COMPARISONS[upper, strict](array, np.array([nearest]))
+    return None
+
+
+def _range_bounds(rng: VectorLikeFloat, /) -> tuple[float | _Scalar, float | _Scalar]:
+    """Return the two bounds of a range, raising if it is not an ordered pair of numbers."""
+    rng_ = rng if isinstance(rng, np.ndarray) else _range_array(rng)
+    check_shape(rng_, 2, name='Range')
+    check_sorted(rng_, name='Range')
+    if rng_ is rng or rng_.dtype.char != 'd':
+        return rng_.item(0), rng_.item(1)
+    low, high = _bounds_as_given(rng, rng_)
+    if low > high:
+        msg = (
+            'Range with 2 elements must be sorted in ascending order. '
+            f'Got:\n    {reprlib.repr(rng)}'
+        )
+        raise ValueError(msg)
+    return low, high
+
+
+def _range_array(rng: VectorLikeFloat, /) -> npt.NDArray[Any]:
+    """Cast a range to an array, with an integer beyond 64 bits as the float nearest it."""
+    try:
+        return _cast_to_numpy(rng)
+    except TypeError:
+        if not (isinstance(rng, (list, tuple)) and all(map(_is_real_number, rng))):
+            raise
+    floats = [_nearest_float(cast('int', v)) if _is_huge_int(v) else v for v in rng]
+    return _cast_to_numpy(cast('VectorLikeFloat', floats))
+
+
+def _is_real_number(obj: object, /) -> bool:
+    """Return whether an object is an integer or float scalar, which excludes booleans."""
+    return isinstance(obj, (int, float, np.integer, np.floating)) and not isinstance(obj, bool)
+
+
+def _bounds_as_given(
+    rng: VectorLikeFloat, rng_: npt.NDArray[Any], /
+) -> tuple[float | _Scalar, float | _Scalar]:
+    """Return the first two bounds of a range, each integer as given where its array alters it."""
+    low, high = rng_.item(0), rng_.item(1)
+    # Only a float64 array made from a sequence holds integers as other numbers
+    if rng_.dtype.char == 'd' and rng_.ndim == 1 and isinstance(rng, (list, tuple)):
+        # No array holds a pair with an integer beyond 64 bits, so each integer stays as given
+        as_given = _is_huge_int(rng[0]) or _is_huge_int(rng[1])
+        return (
+            _integer_as_given(rng[0], low, always=as_given),
+            _integer_as_given(rng[1], high, always=as_given),
+        )
+    return low, high
+
+
+def _integer_as_given(given: object, bound: float, /, *, always: bool) -> float:
+    """Return a bound read from an array, or the integer it was given as if that differs."""
+    if isinstance(given, (int, np.integer)) and not isinstance(given, bool):
+        whole = int(given)
+        return whole if always or whole != bound else bound
+    return bound
+
+
 def check_greater_than(
     array: _ArrayT,
     /,
@@ -559,7 +696,8 @@ def check_greater_than(
         Number or array to check.
 
     value : float
-        Value which the array's elements must be greater than.
+        Value which the array's elements must be greater than. An integer of
+        any size is compared exactly.
 
     strict : bool, default: True
         If ``True``, the array's value must be strictly greater than ``value``.
@@ -594,13 +732,9 @@ def check_greater_than(
     [1, 2, 3]
 
     """
-    array_ = array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
-    valid_value = _validate_real_value(value)
-    if strict and not np.all(array_ > valid_value):
-        msg = f'{name} values must all be greater than {value}.'
-        raise ValueError(msg)
-    if not np.all(array_ >= valid_value):
-        msg = f'{name} values must all be greater than or equal to {value}.'
+    if not _all_within_bound(array, value, False, strict):
+        qualifier = '' if strict else ' or equal to'
+        msg = f'{name} values must all be greater than{qualifier} {value}.'
         raise ValueError(msg)
     return array
 
@@ -621,7 +755,8 @@ def check_less_than(
         Number or array to check.
 
     value : float
-        Value which the array's elements must be less than.
+        Value which the array's elements must be less than. An integer of
+        any size is compared exactly.
 
     strict : bool, default: True
         If ``True``, the array's value must be strictly less than
@@ -657,13 +792,9 @@ def check_less_than(
     [-1, -2, -3]
 
     """
-    array_ = array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
-    valid_value = _validate_real_value(value)
-    if strict and not np.all(array_ < valid_value):
-        msg = f'{name} values must all be less than {value}.'
-        raise ValueError(msg)
-    if not np.all(array_ <= valid_value):
-        msg = f'{name} values must all be less than or equal to {value}.'
+    if not _all_within_bound(array, value, True, strict):
+        qualifier = '' if strict else ' or equal to'
+        msg = f'{name} values must all be less than{qualifier} {value}.'
         raise ValueError(msg)
     return array
 
@@ -690,7 +821,8 @@ def check_range(
         range endpoints are inclusive, that is, values must be >= min
         and <= max. Use ``strict_lower`` and/or ``strict_upper``
         to further restrict the allowable range. Use ``np.inf`` or
-        ``-np.inf`` to specify open intervals, e.g. ``[0, np.inf]``.
+        ``-np.inf`` to specify open intervals, e.g. ``[0, np.inf]``. An
+        integer bound of any size is compared exactly.
 
     strict_lower : bool, default: False
         Enforce a strict lower bound for the range, that is, array values
@@ -727,13 +859,11 @@ def check_range(
     [0, 0.5, 1]
 
     """
-    rng_ = rng if isinstance(rng, np.ndarray) else _cast_to_numpy(rng)
-    check_shape(rng_, 2, name='Range')
-    check_sorted(rng_, name='Range')
-
-    array_ = array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
-    check_greater_than(array_, rng_.item(0), strict=strict_lower, name=name)
-    check_less_than(array_, rng_.item(1), strict=strict_upper, name=name)
+    low, high = _range_bounds(rng)
+    as_given = isinstance(array, np.ndarray) or (type(array) is int and _is_huge_int(array))
+    array_ = array if as_given else _cast_to_numpy(array)
+    check_greater_than(array_, low, strict=strict_lower, name=name)
+    check_less_than(array_, high, strict=strict_upper, name=name)
     return array
 
 

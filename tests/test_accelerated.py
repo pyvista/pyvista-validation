@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import inspect
+import itertools
 import math
 import numbers
 import random
@@ -901,4 +902,109 @@ def test_integer_dtype_out_agrees(dtype_out, output, must_be_integer, pure):
         assert_same(
             pyvista_validation.validate_array, pure.validate_array, values,
             dtype_out=dtype_out, must_be_finite=False, must_be_integer=must_be_integer, **output,
+        )  # fmt: skip
+
+
+FLOAT64_EDGES = [2**53, 2**53 + 1, 2**63 - 1, 2**63, 2**64 - 1, 2**64]
+EDGE_INTEGERS = sorted(
+    {sign * edge + step for sign in (1, -1) for edge in FLOAT64_EDGES for step in (-1, 0, 1)}
+    | {0, 2**70 + 1, -(2**70) - 1}
+)
+EDGE_FLOATS = sorted(
+    {
+        near
+        for edge in EDGE_INTEGERS
+        for near in (
+            math.nextafter(float(edge), -math.inf),
+            float(edge),
+            math.nextafter(float(edge), math.inf),
+        )
+    }
+)
+
+
+def edge_inputs():
+    """Return inputs of every kind with values where float64 stops holding every integer."""
+    out = []
+    for dtype in INTEGER_TYPES:
+        info = np.iinfo(dtype)
+        held = [i for i in EDGE_INTEGERS if info.min <= i <= info.max]
+        out += [np.array([i], dtype=dtype) for i in held]
+        out += [np.array(held, dtype=dtype), np.array(held[-1], dtype=dtype)]
+    for dtype in (np.float64, np.float32, np.float16):
+        with np.errstate(over='ignore'):
+            out += [np.array([f], dtype=dtype) for f in EDGE_FLOATS[::2]]
+            out += [np.array(EDGE_FLOATS, dtype=dtype), np.array([2.0**53, np.nan], dtype=dtype)]
+    out += [np.array([True, False]), np.array([2.0**63], dtype=np.longdouble)]
+    out += [np.ma.masked_array([1, 2**62], mask=[False, True])]
+    out += [np.array([2**53 + 1, 2**62])[::-1], np.array([2**63 - 1], dtype='>i8')]
+    out += EDGE_INTEGERS
+    out += EDGE_FLOATS[::3]
+    out += [[i] for i in EDGE_INTEGERS[::2]] + [(i, 0.5) for i in EDGE_INTEGERS[::3]]
+    out += [np.int64(2**53 + 1), np.uint64(2**64 - 1), np.float32(2.0**53)]
+    return out
+
+
+EDGE_INPUTS = edge_inputs()
+EDGE_BOUNDS = [
+    *EDGE_INTEGERS, *EDGE_FLOATS, math.inf, -math.inf, math.nan, 2**2000, -(2**2000),
+    np.int64(2**53 + 1), np.int64(-(2**63)), np.uint64(2**64 - 1), np.uint64(2**63),
+    np.float32(2.0**53), np.float64(2.0**63), np.array(2**53 + 1), np.array(2.0**64),
+    np.longdouble(2.0**53), True,
+]  # fmt: skip
+EDGE_RANGE_BOUNDS = [
+    0, 0.5, -(2**53) - 1, 2**53, 2**53 + 1, 2**63 - 1, 2**63, 2**64 - 2, 2**64 - 1, 2**64,
+    2**70 + 1, float(2**53), float(2**63), -float(2**63), float(2**64), -math.inf, math.inf,
+    math.nan,
+]  # fmt: skip
+EDGE_RANGES = [
+    *[list(pair) for pair in itertools.product(EDGE_RANGE_BOUNDS, repeat=2)],
+    *[tuple(pair) for pair in itertools.product(EDGE_RANGE_BOUNDS[::3], repeat=2)],
+    np.array([0, 2**64 - 1], dtype=np.uint64), np.array([-(2**53) - 1, 2**53 + 1]),
+    np.array([-0.5, 2.0**63]), np.array([0.5, 2.0**53], dtype=np.float32),
+    [np.uint64(2**64 - 2), np.uint64(2**64 - 1)], [0.5, np.uint64(2**64 - 2)],
+    [np.int64(2**53 + 1), 2.0**60], [np.float32(0.5), 2**53 + 1], (np.float64(-1.0), 2**53 + 1),
+    range(2**53, 2**53 + 2), [0, 2**2000], [False, True], [0, 1, 2], 5,
+]  # fmt: skip
+
+
+@pytest.mark.parametrize('strict', [False, True])
+@pytest.mark.parametrize('name', ['check_greater_than', 'check_less_than'])
+def test_bounds_at_the_edges_of_float64_agree(strict, name, pure):
+    for value, bound in itertools.product(EDGE_INPUTS, EDGE_BOUNDS):
+        assert_same(
+            getattr(pyvista_validation, name), getattr(pure, name), value, bound, strict=strict
+        )
+
+
+@pytest.mark.parametrize('strict_lower', [False, True])
+@pytest.mark.parametrize('strict_upper', [False, True])
+def test_ranges_at_the_edges_of_float64_agree(strict_lower, strict_upper, pure):
+    for value, rng in itertools.product(EDGE_INPUTS[::3], EDGE_RANGES):
+        assert_same(
+            pyvista_validation.check_range, pure.check_range, value, rng,
+            strict_lower=strict_lower, strict_upper=strict_upper,
+        )  # fmt: skip
+        assert_same(
+            pyvista_validation.validate_array, pure.validate_array, value,
+            must_be_in_range=rng, strict_lower_bound=strict_lower,
+            strict_upper_bound=strict_upper,
+        )  # fmt: skip
+
+
+@pytest.mark.parametrize('dtype_out', [int, np.uint64, np.uint8])
+def test_unsigned_ranges_at_the_edges_of_float64_agree(dtype_out, pure):
+    for value, rng in itertools.product(EDGE_INPUTS[::3], EDGE_RANGES[::5]):
+        assert_same(
+            pyvista_validation.validate_arrayN_unsigned, pure.validate_arrayN_unsigned, value,
+            must_be_in_range=rng, dtype_out=dtype_out,
+        )  # fmt: skip
+
+
+@pytest.mark.parametrize('output', [{}, {'to_list': True}, {'dtype_out': float}])
+def test_number_ranges_at_the_edges_of_float64_agree(output, pure):
+    for value, rng in itertools.product([*EDGE_INTEGERS, *EDGE_FLOATS[::3]], EDGE_RANGES[::2]):
+        assert_same(
+            pyvista_validation.validate_number, pure.validate_number, value,
+            must_be_in_range=rng, **output,
         )  # fmt: skip
