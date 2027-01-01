@@ -936,7 +936,7 @@ def validate_array(
         listed: object = np.full(arr_out.shape, arr, dtype=object).tolist()
         return cast('_AnyArrayOut', _to_tuple(listed) if to_tuple else listed)
     exact = None
-    # Only a sequence that starts with an integer can hold integers NumPy read as floats
+    # A flat sequence that starts with a float is cast as NumPy reads it
     if (
         isinstance(arr, (list, tuple))
         and arr
@@ -2423,6 +2423,8 @@ def _integer_limits(dtype: _DTypeLike, /) -> _Limits | None:
     except KeyError:
         limits = _INTEGER_LIMITS[dtype] = _uncached_integer_limits(dtype)
         return limits
+    except TypeError:
+        return _uncached_integer_limits(dtype)
 
 
 def _dtype(dtype: _DTypeLike, /) -> np.dtype[np.generic[object]]:
@@ -2555,7 +2557,8 @@ def _exact_integers(
         integers[:] = [int(cast('int', item)) for item in flat]
     else:
         # Floats stay as they are next to an integer that float64 rounds
-        numbers = [_exact_number(item) for item in flat]
+        plain = set(map(type, flat)) <= {int, float}
+        numbers = cast('list[float]', flat) if plain else [_exact_number(item) for item in flat]
         if not any(isinstance(n, int) and abs(n) > _EXACT_AS_FLOAT for n in numbers):
             return None
         integers[:] = numbers

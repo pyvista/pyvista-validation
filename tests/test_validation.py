@@ -3168,6 +3168,18 @@ def test_integers_float64_rounds_stay_exact_in_the_wrappers(same_value_module):
     listed = module.validate_array([np.uint64(2**53 + 1), -1], dtype_out=int, to_list=True)
     assert listed == [2**53 + 1, -1]
     assert module.validate_array([2**53 + 1, 1.0], to_list=True) == [2.0**53, 1.0]
+    for output, kind in (('to_list', list), ('to_tuple', tuple)):
+        out = module.validate_array([2**53 + 1, 1.0], dtype_out=int, **{output: True})
+        assert out == kind([2**53 + 1, 1])
+        assert all(type(item) is int for item in out)
+        with pytest.raises(ValueError, match='values must all be'):
+            module.validate_array([2**63, 1.5], dtype_out=int, **{output: True})
+
+
+@pytest.mark.skipif(np.__version__ < '2', reason='needs StringDType')
+def test_dtype_out_that_has_no_hash():
+    dtype = np.dtypes.StringDType(na_object=[])
+    assert validate_array([1, 2], dtype_out=dtype).tolist() == ['1', '2']
 
 
 def test_dtype_out_that_equals_another_object_is_not_taken_for_it():
