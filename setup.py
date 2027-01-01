@@ -10,7 +10,7 @@ from setuptools import setup
 
 
 def wanted(value: str | None, /) -> bool:
-    """Return whether an environment value asks for a build without the accelerator."""
+    """Return whether an environment value turns its option on."""
     return value is not None and value.strip().lower() not in {'', '0', 'false', 'off', 'no'}
 
 
@@ -18,6 +18,14 @@ if wanted(os.environ.get('PYVISTA_VALIDATION_NO_EXTENSION')):
     setup()
 else:
     import numpy as np
+
+    # No fused multiply-add: the axes and rotation checks must round like NumPy
+    compile_args = ['/O2'] if sys.platform == 'win32' else ['-O3', '-ffp-contract=off']
+    link_args = []
+    if wanted(os.environ.get('PYVISTA_VALIDATION_COVERAGE')):
+        # GCC and Clang only: unoptimized, so that every line keeps its own count
+        compile_args = ['-O0', '-ffp-contract=off', '--coverage']
+        link_args = ['--coverage']
 
     setup(
         ext_modules=[
@@ -39,10 +47,8 @@ else:
                     # Built against NumPy 2, loadable on every NumPy the package supports.
                     ('NPY_TARGET_VERSION', 'NPY_1_21_API_VERSION'),
                 ],
-                # No fused multiply-add: the axes and rotation checks must round like NumPy
-                extra_compile_args=['/O2']
-                if sys.platform == 'win32'
-                else ['-O3', '-ffp-contract=off'],
+                extra_compile_args=compile_args,
+                extra_link_args=link_args,
                 py_limited_api=True,
                 optional=True,
             )

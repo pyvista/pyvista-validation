@@ -1,11 +1,14 @@
-# Test coverage and typing coverage are uploaded under separate flags so
-# neither number hides the other.
+# Test coverage, typing coverage and the test coverage of the C extension are
+# uploaded under separate flags so no number hides another.
 flags:
   tests:
     paths: [pyvista_validation/]
     carryforward: true
   typing:
     paths: [pyvista_validation/]
+    carryforward: true
+  c:
+    paths: [src/fast/]
     carryforward: true
 
 coverage:
@@ -18,6 +21,9 @@ coverage:
         flags: [typing]
         # Overloads are excluded; lines where NumPy's stubs return Any stay imprecise.
         target: 97.5%
+      c:
+        flags: [c]
+        informational: true
     patch:
       tests:
         flags: [tests]
@@ -26,3 +32,6 @@ coverage:
         flags: [typing]
         # Overloads are excluded; lines where NumPy's stubs return Any stay imprecise.
         target: 98.5%
+      c:
+        flags: [c]
+        informational: true
