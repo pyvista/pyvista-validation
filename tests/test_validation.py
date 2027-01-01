@@ -2824,6 +2824,31 @@ def test_dtype_out_integer_without_the_same_value_cast(monkeypatch):
         module.validate_array(np.array([np.nan]), dtype_out=np.int64, must_be_finite=False)
 
 
+@pytest.mark.parametrize('same_value', [True, False])
+def test_must_be_integer_with_an_integer_dtype_out(same_value, monkeypatch):
+    from pyvista_validation import validate as module
+
+    monkeypatch.setattr(module, '_SAME_VALUE', same_value and module._SAME_VALUE)
+    kwargs = {'must_be_integer': True, 'name': 'x'}
+    out = module.validate_array(np.array([1.0, 2.0]), dtype_out=np.int8, **kwargs)
+    assert out.dtype == np.int8
+    assert out.tolist() == [1, 2]
+    assert module.validate_array((1.0, 2.0), dtype_out=int, to_tuple=True, **kwargs) == (1, 2)
+    exact = module.validate_array([2**63 + 1, 5], dtype_out=np.uint64, **kwargs)
+    assert exact.tolist() == [2**63 + 1, 5]
+    match = 'x must have integer-like values.'
+    with pytest.raises(ValueError, match=match):
+        module.validate_array([1.5, 2.0], dtype_out=int, **kwargs)
+    with pytest.raises(ValueError, match=match):
+        module.validate_array([1.5, 2.0], dtype_out=int, must_be_in_range=[5, 6], **kwargs)
+    with pytest.raises(ValueError, match='less than or equal to 127 to have dtype int8'):
+        module.validate_array([300.0], dtype_out=np.int8, **kwargs)
+    with pytest.raises(
+        ValueError, match=re.escape('x values must all be less than or equal to 6.')
+    ):
+        module.validate_array([300.0], dtype_out=np.int8, must_be_in_range=[5, 6], **kwargs)
+
+
 def test_dtype_out_float_is_not_range_checked():
     assert validate_array([2**62 + 1], dtype_out=float).tolist() == [float(2**62)]
     assert validate_array(np.array([300]), dtype_out=np.float16).tolist() == [300.0]

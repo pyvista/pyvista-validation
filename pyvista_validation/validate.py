@@ -898,8 +898,13 @@ def validate_array(
         check_finite(numeric, name=name)
     if must_be_nonnegative:
         check_nonnegative(numeric, name=name)
+    whole = None
     if must_be_integer:
-        check_integer(numeric, strict=False, name=name)
+        # A float array that casts unchanged to an integer dtype_out holds whole numbers
+        if numeric.dtype.kind == 'f' and _is_integer_dtype_out(dtype_out):
+            whole = _astype_same_value(arr_out, cast('_DTypeLike', dtype_out))
+        if whole is None:
+            check_integer(numeric, strict=False, name=name)
     if must_be_in_range is not None:
         check_range(
             numeric,
@@ -941,11 +946,9 @@ def validate_array(
     elif dtype_out is not None and not (
         dtype_out is int and arr_out.dtype.kind == 'u' and (to_tuple or to_list)
     ):
-        if (
-            dtype_out is not float
-            and arr_out.dtype.kind in 'fiu'
-            and (dtype_out is int or _integer_limits(dtype_out) is not None)
-        ):
+        if whole is not None:
+            arr_out = whole
+        elif arr_out.dtype.kind in 'fiu' and _is_integer_dtype_out(dtype_out):
             arr_out = _astype_integer(arr_out, dtype_out, name)
         else:
             # Copy was done earlier, so don't do it again here
@@ -2462,22 +2465,38 @@ def _supports_same_value() -> bool:
 _SAME_VALUE = _supports_same_value()
 
 
-def _astype_integer(
-    array: npt.NDArray[_AnyScalar], dtype: _DTypeLike, name: str, /
-) -> npt.NDArray[_AnyScalar]:
-    """Cast a real array to an integer dtype without copying, raising if any value would change."""
+def _is_integer_dtype_out(dtype: object, /) -> bool:
+    """Return whether a ``dtype_out`` is an integer dtype."""
+    return dtype is int or (
+        dtype is not None
+        and dtype is not float
+        and _integer_limits(cast('_DTypeLike', dtype)) is not None
+    )
+
+
+def _astype_same_value(
+    array: npt.NDArray[_AnyScalar], dtype: _DTypeLike, /
+) -> npt.NDArray[_AnyScalar] | None:
+    """Cast a real array to an integer dtype without copying, or return None if a value changes."""
     if _SAME_VALUE and type(array) is np.ndarray:
         try:
             out = array.astype(dtype, casting='same_value', copy=False)
         except ValueError:
-            pass
-        else:
-            return cast('npt.NDArray[_AnyScalar]', out)
-    else:
-        with np.errstate(invalid='ignore'):
-            changed = _astype(array, dtype)
-        if bool(np.all(np.ma.filled(changed == array, fill_value=True))):
-            return changed
+            return None
+        return cast('npt.NDArray[_AnyScalar]', out)
+    with np.errstate(invalid='ignore'):
+        changed = _astype(array, dtype)
+    same = bool(np.all(np.ma.filled(changed == array, fill_value=True)))
+    return changed if same else None
+
+
+def _astype_integer(
+    array: npt.NDArray[_AnyScalar], dtype: _DTypeLike, name: str, /
+) -> npt.NDArray[_AnyScalar]:
+    """Cast a real array to an integer dtype without copying, raising if any value would change."""
+    out = _astype_same_value(array, dtype)
+    if out is not None:
+        return out
     _check_integer_fits(array, cast('_Limits', _integer_limits(dtype)), dtype, name)
     msg = f'{name} values must all be integers to have dtype {_dtype_of(dtype).name}.'
     raise ValueError(msg)
