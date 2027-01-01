@@ -1972,6 +1972,130 @@ def test_validate_axes_rejects_parallel_vectors_in_any_position(axes):
         validate_axes(*axes, must_be_orthogonal=False)
 
 
+ROTATED_AXES = np.array([[0.6, 0.8, 0.0], [-0.8, 0.6, 0.0], [0.0, 0.0, 1.0]])
+SKEWED_AXES = np.array([[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+LEFT_HANDED_AXES = np.diag([1.0, 1.0, -1.0])
+PARALLEL_AXES = np.array([[1.0, 2.0, 3.0], [2.0, 4.0, 6.0], [0.0, 0.0, 1.0]])
+AXES_SCALES = [5e-324, 1e-300, 1e-200, 1e-155, 1e-100, 1e-8, 1e-4, 1e100, 1e155, 1e200, 1e300]
+
+
+def axes_forms(axes):
+    """Return the one-, two- and three-argument forms of right-handed orthogonal axes."""
+    return [(axes,), (axes[0], axes[1]), (axes[0], axes[1], axes[2]), (axes.tolist(),)]
+
+
+@pytest.mark.parametrize('exponent', [-1000, -600, -27, 27, 600, 1000, 1021])
+@pytest.mark.parametrize('form', [0, 1, 2, 3], ids=['matrix', 'two', 'three', 'list'])
+def test_validate_axes_normalizes_a_power_of_two_scale_exactly(exponent, form):
+    expected = validate_axes(*axes_forms(ROTATED_AXES)[form])
+    assert np.allclose(expected, ROTATED_AXES, rtol=0, atol=1e-15)
+    actual = validate_axes(*axes_forms(ROTATED_AXES * 2.0**exponent)[form])
+    assert actual.tobytes() == expected.tobytes()
+
+
+@pytest.mark.parametrize('scale', AXES_SCALES)
+@pytest.mark.parametrize('form', [0, 1, 2, 3], ids=['matrix', 'two', 'three', 'list'])
+@pytest.mark.parametrize('orientation', ['right', 'left'])
+def test_validate_axes_normalizes_any_finite_scale(scale, form, orientation):
+    base = RIGHT_HANDED_AXES if orientation == 'right' else LEFT_HANDED_AXES
+    actual = validate_axes(*axes_forms(base * scale)[form], must_have_orientation=orientation)
+    assert np.array_equal(actual, base)
+
+
+@pytest.mark.parametrize('scale', [1e-300, 1e-150, 1e150, 1e300])
+def test_validate_axes_normalizes_rows_of_different_scales(scale):
+    rows = ROTATED_AXES * [[scale], [1.0], [1 / scale]]
+    assert np.allclose(validate_axes(rows), ROTATED_AXES, rtol=0, atol=1e-15)
+    assert np.allclose(validate_axes(rows[0], rows[1]), ROTATED_AXES, rtol=0, atol=1e-15)
+
+
+@pytest.mark.parametrize(
+    'axes',
+    [
+        (np.eye(3) * 1e200,),
+        ([1e160, 0, 0], [0, 1e160, 0], [0, 0, 1e160]),
+        (np.eye(3) * 1e-8,),
+        ([1e-4, 0, 0], [0, 1e-4, 0]),
+        ([1e-9, 0, 0], [0, 1, 0]),
+        ([1e200, 0, 0], [0, 1e-200, 0]),
+    ],
+    ids=['1e200', '1e160-vectors', '1e-8', '1e-4-pair', '1e-9-and-1', 'mixed-pair'],
+)
+def test_validate_axes_accepts_large_and_small_axes(axes):
+    assert np.array_equal(validate_axes(*axes), RIGHT_HANDED_AXES)
+
+
+@pytest.mark.parametrize('scale', [*AXES_SCALES, 1.0])
+@pytest.mark.parametrize('form', [0, 2], ids=['matrix', 'three'])
+def test_validate_axes_checks_hold_at_any_finite_scale(scale, form):
+    def call(axes, **kwargs):
+        """Validate axes at this scale in this form."""
+        return validate_axes(*axes_forms(axes * scale)[form], **kwargs)
+
+    with pytest.raises(ValueError, match=re.escape('Axes are not orthogonal.')):
+        call(SKEWED_AXES)
+    assert np.allclose(call(SKEWED_AXES, must_be_orthogonal=False)[1], [0.5**0.5, 0.5**0.5, 0])
+    with pytest.raises(ValueError, match='Axes do not have a right-handed orientation'):
+        call(LEFT_HANDED_AXES)
+    with pytest.raises(ValueError, match='Axes do not have a left-handed orientation'):
+        call(RIGHT_HANDED_AXES, must_have_orientation='left')
+    for kwargs in ({}, {'must_be_orthogonal': False}):
+        with pytest.raises(ValueError, match=re.escape('Axes cannot be parallel.')):
+            call(PARALLEL_AXES, **kwargs)
+    kept = call(ROTATED_AXES, normalize=False)
+    assert np.array_equal(kept, ROTATED_AXES * scale)
+    with pytest.raises(ValueError, match=re.escape('Axes are not orthogonal.')):
+        call(SKEWED_AXES, normalize=False)
+
+
+@pytest.mark.parametrize('scale', [*AXES_SCALES, 1.0])
+def test_validate_axes_two_vector_checks_hold_at_any_finite_scale(scale):
+    with pytest.raises(ValueError, match=re.escape('Axes cannot be parallel.')):
+        validate_axes(PARALLEL_AXES[0] * scale, PARALLEL_AXES[1] * scale)
+    with pytest.raises(ValueError, match=re.escape('Axes cannot be parallel.')):
+        validate_axes(PARALLEL_AXES[0] * scale, PARALLEL_AXES[1], must_be_orthogonal=False)
+    with pytest.raises(ValueError, match=re.escape('Axes are not orthogonal.')):
+        validate_axes(SKEWED_AXES[0] * scale, SKEWED_AXES[1] * scale)
+    with pytest.raises(ValueError, match=re.escape('Axes cannot be zeros.')):
+        validate_axes([0, 0, 0], [0, scale, 0])
+    with pytest.raises(ValueError, match=re.escape('Axes cannot be zeros.')):
+        validate_axes([scale, 0, 0], [0, 0, 0])
+
+
+@pytest.mark.parametrize('zero_row', [0, 1, 2])
+@pytest.mark.parametrize('scale', [1e-300, 1.0, 1e300])
+def test_validate_axes_rejects_a_zero_vector_among_scaled_axes(zero_row, scale):
+    axes = np.eye(3) * scale
+    axes[zero_row] = 0
+    with pytest.raises(ValueError, match=re.escape('Axes cannot be zeros.')):
+        validate_axes(axes)
+
+
+def test_validate_axes_two_vectors_without_normalize_return_the_cross_product():
+    axes = validate_axes([2, 0, 0], [0, 3, 0], normalize=False)
+    assert np.array_equal(axes, [[2, 0, 0], [0, 3, 0], [0, 0, 6]])
+    axes = validate_axes([2, 0, 0], [0, 3, 0], normalize=False, must_have_orientation='left')
+    assert np.array_equal(axes, [[2, 0, 0], [0, 3, 0], [0, 0, -6]])
+
+
+def test_validate_axes_two_vectors_without_normalize_reject_an_unrepresentable_cross_product():
+    with pytest.raises(ValueError, match=re.escape('Axes must have finite values.')):
+        validate_axes([1e200, 0, 0], [0, 1e200, 0], normalize=False)
+    with pytest.raises(ValueError, match=re.escape('Axes cannot be zeros.')):
+        validate_axes([1e-200, 0, 0], [0, 1e-200, 0], normalize=False)
+
+
+@pytest.mark.parametrize('bad', [np.inf, -np.inf, np.nan])
+def test_validate_axes_rejects_non_finite_vectors(bad):
+    for axes in (
+        ([bad, 0, 0], [0, 1, 0]),
+        ([bad, 0, 0], [bad, 0, 0]),
+        ([1, 0, 0], [0, bad, 0], [0, 0, 1]),
+    ):
+        with pytest.raises(ValueError, match=re.escape('Axes must have finite values.')):
+            validate_axes(*axes)
+
+
 # --- validate_rotation ---
 
 

@@ -1080,6 +1080,46 @@ static double dot3(const double *a, const double *b)
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
+/* Scale a finite 3-vector by a power of two so its largest magnitude is in [0.5, 1). 0 for a
+ * zero vector, or when an element would leave the normal range, where the scaling is inexact. */
+static int scale3(const double *in, double *out)
+{
+    double largest = fmax(fabs(in[0]), fmax(fabs(in[1]), fabs(in[2])));
+    if (largest == 0) {
+        return 0;
+    }
+    int exponent;
+    frexp(largest, &exponent);
+    for (int j = 0; j < 3; j++) {
+        out[j] = ldexp(in[j], -exponent);
+        if (out[j] != 0 && fabs(out[j]) < DBL_MIN) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* A finite 3-vector at unit length, as scale3 gives it. 0 where scale3 gives 0. */
+static int normalize3(const double *in, double *out)
+{
+    /* Squares of magnitudes within 2**-500 to 2**500 are exact up to the power of two */
+    double row[3];
+    int plain = 1;
+    for (int j = 0; j < 3; j++) {
+        double magnitude = fabs(in[j]);
+        plain &= magnitude == 0 || (magnitude >= 0x1p-500 && magnitude <= 0x1p500);
+        row[j] = in[j];
+    }
+    if (plain ? (row[0] == 0 && row[1] == 0 && row[2] == 0) : !scale3(in, row)) {
+        return 0;
+    }
+    double norm = sqrt(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]);
+    for (int j = 0; j < 3; j++) {
+        out[j] = row[j] / norm;
+    }
+    return 1;
+}
+
 /* The values of a real array as doubles, in C order. 0 when there are not `count` of them. */
 static int read_doubles(PyObject *array, double *out, int count)
 {
@@ -1170,20 +1210,25 @@ static PyObject *fast_validate_axes(PyObject *const *args, Py_ssize_t nargs, PyO
             }
         }
         if (nargs == 2) {
-            double third[3];
-            cross3(vectors, vectors + 3, third);
-            int zero_third = isclose(third[0], 0) && isclose(third[1], 0) && isclose(third[2], 0);
-            int zero_first = isclose(vectors[0], 0) && isclose(vectors[1], 0) && isclose(vectors[2], 0);
-            int zero_second = isclose(vectors[3], 0) && isclose(vectors[4], 0) && isclose(vectors[5], 0);
-            if (zero_third && !zero_first && !zero_second) {
+            /* The third vector: the cross product of the scaled pair, or of the pair as given */
+            const double *first = orientation == 1 ? vectors : vectors + 3;
+            const double *second = orientation == 1 ? vectors + 3 : vectors;
+            double scaled[6], *third = vectors + 6;
+            int finite_pair = 1;
+            for (int j = 0; j < 6; j++) {
+                finite_pair &= isfinite(vectors[j]) != 0;
+            }
+            if (!finite_pair || !scale3(first, scaled) || !scale3(second, scaled + 3)) {
                 Py_DECREF(axes_array);
                 RETURN_FALLBACK;
             }
-            if (orientation == 1) {
-                memcpy(vectors + 6, third, sizeof third);
+            cross3(scaled, scaled + 3, third);
+            if (third[0] == 0 && third[1] == 0 && third[2] == 0) {
+                Py_DECREF(axes_array);
+                RETURN_FALLBACK;
             }
-            else {
-                cross3(vectors + 3, vectors, vectors + 6);
+            if (!normalize) {
+                cross3(first, second, third);
             }
         }
     }
@@ -1194,16 +1239,11 @@ static PyObject *fast_validate_axes(PyObject *const *args, Py_ssize_t nargs, PyO
         Py_DECREF(axes_array);
         RETURN_FALLBACK;
     }
-    double norms[3], n[9];
+    double n[9];
     for (int i = 0; i < 3; i++) {
-        const double *row = m + 3 * i;
-        if (isclose(row[0], 0) && isclose(row[1], 0) && isclose(row[2], 0)) {
+        if (!normalize3(m + 3 * i, n + 3 * i)) {
             Py_DECREF(axes_array);
             RETURN_FALLBACK;
-        }
-        norms[i] = sqrt(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]);
-        for (int j = 0; j < 3; j++) {
-            n[3 * i + j] = row[j] / norms[i];
         }
     }
     const double *n0 = n, *n1 = n + 3, *n2 = n + 6;

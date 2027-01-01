@@ -1071,28 +1071,32 @@ def validate_axes(
         if len(axes) == 3:
             vectors[2] = validate_array3(axes[2], name=f'{name} Vector[2]')
         else:
-            first, second, _ = vectors
+            check_finite(vectors, name=name)
+            rows = vectors[:2] if must_have_orientation == 'right' else vectors[1::-1]
+            first, second = _scale_rows(rows)
             third = np.cross(first, second)
             # Two parallel vectors have no third axis; zero vectors are reported below
-            if np.isclose(third, 0).all() and not np.isclose(vectors[:2], 0).all(axis=1).any():
+            if not third.any() and first.any() and second.any():
                 msg = f'{name} cannot be parallel.'
                 raise ValueError(msg)
-            if must_have_orientation == 'right':
-                vectors[2] = third
-            else:
-                vectors[2] = np.cross(second, first)
+            if not normalize:
+                # A product beyond float64 is reported by the finite check below
+                with np.errstate(over='ignore', invalid='ignore'):
+                    third = np.cross(rows[0], rows[1])
+            vectors[2] = third
         axes_array = vectors
     check_finite(axes_array, name=name)
 
     # The checks below are done in floating point; the input dtype is kept for the output
     matrix = axes_array.astype(np.float64, copy=False).reshape((3, 3))
-    if np.isclose(matrix, 0).all(axis=1).any():
+    scaled = _scale_rows(matrix)
+    if (scaled == 0).all(axis=1).any():
         msg = f'{name} cannot be zeros.'
         raise ValueError(msg)
 
     # Normalize axes for dot and cross product calcs
-    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
-    axes_norm: _Matrix = matrix / norms
+    norms = np.linalg.norm(scaled, axis=1, keepdims=True)
+    axes_norm: _Matrix = scaled / norms
     norm0, norm1, norm2 = axes_norm
     # Parallel and antiparallel unit vectors have a dot product of magnitude one
     pairs = ((norm0, norm1), (norm0, norm2), (norm1, norm2))
@@ -1125,6 +1129,12 @@ def validate_axes(
     if normalize:
         return axes_norm
     return axes_array
+
+
+def _scale_rows(matrix: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    """Scale each row by a power of two so its largest magnitude is in [0.5, 1)."""
+    largest = np.abs(np.asarray(matrix)).max(axis=1, keepdims=True)
+    return np.ldexp(matrix, -np.frexp(largest)[1])
 
 
 # fmt: off

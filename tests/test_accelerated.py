@@ -592,6 +592,82 @@ def test_validate_axes_agrees(axes, pure):
         assert_same(pyvista_validation.validate_axes, pure.validate_axes, *axes, **options)
 
 
+def assert_same_bits(fast, slow, *args, **kwargs):
+    """Assert agreement, and that returned arrays hold the same bytes."""
+    assert_same(fast, slow, *args, **kwargs)
+    expected = outcome(slow, *args, **kwargs)
+    if expected[0] == 'returned':
+        assert fast(*args, **kwargs).tobytes() == expected[1].tobytes()
+
+
+AXES_BASES = {
+    'right': np.array([[0.6, 0.8, 0.0], [-0.8, 0.6, 0.0], [0.0, 0.0, 1.0]]),
+    'left': np.array([[0.6, 0.8, 0.0], [-0.8, 0.6, 0.0], [0.0, 0.0, -1.0]]),
+    'skewed': np.array([[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+    'parallel': np.array([[1.0, 2.0, 3.0], [2.0, 4.0, 6.0], [0.0, 0.0, 1.0]]),
+    'nearly-parallel': np.array([[1.0, 0.0, 0.0], [1.0, 1e-9, 0.0], [0.0, 0.0, 1.0]]),
+    'nearly-orthogonal': np.array([[1.0, 1e-7, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+    'zero-row': np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.0]]),
+    'general': np.array([[0.3, -1.7, 0.9], [2.1, 0.4, -0.6], [-0.2, 0.8, 1.5]]),
+}
+AXES_EXPONENTS = [-323, -320, -310, *range(-300, 301, 25), 305, 308]
+
+
+@pytest.mark.parametrize('base', AXES_BASES)
+@pytest.mark.parametrize('exponent', AXES_EXPONENTS)
+def test_validate_axes_agrees_at_any_scale(base, exponent, pure):
+    with np.errstate(over='ignore'):
+        axes = AXES_BASES[base] * float(f'1e{exponent}')
+    bounded = max(-300, min(300, exponent))
+    mixed = AXES_BASES[base] * [[float(f'1e{bounded}')], [1.0], [float(f'1e{-bounded}')]]
+    forms = [
+        (axes,), (axes[0], axes[1]), (axes[0], axes[1], axes[2]), (axes.tolist(),),
+        (mixed,), (mixed[0], mixed[1]), (mixed[1], mixed[2]),
+    ]  # fmt: skip
+    for form in forms:
+        for options in AXES_OPTIONS:
+            assert_same_bits(
+                pyvista_validation.validate_axes, pure.validate_axes, *form, **options
+            )
+
+
+def test_validate_axes_agrees_on_a_wide_range_within_a_row(pure):
+    for small in (1e-200, 1e-300, 1e-310, 5e-324):
+        axes = np.array([[1e200, small, 0.0], [-small, 1e200, 0.0], [0.0, 0.0, 1.0]])
+        for form in ((axes,), (axes[0], axes[1])):
+            for options in AXES_OPTIONS:
+                assert_same_bits(
+                    pyvista_validation.validate_axes, pure.validate_axes, *form, **options
+                )
+
+
+@pytest.mark.parametrize('exponent', [-1022, -501, -500, -499, -250, 250, 499, 500, 501, 1018])
+def test_validate_axes_agrees_around_a_power_of_two(exponent, pure):
+    rng = np.random.default_rng(exponent % 97)
+    for index in range(60):
+        axes = np.ldexp(rng.standard_normal((3, 3)), exponent + rng.integers(-2, 3, size=(3, 1)))
+        if index % 3 == 0:
+            axes[index % 2, index % 3] *= 2.0 ** -int(rng.integers(1, 1074))
+        options = AXES_OPTIONS[index % len(AXES_OPTIONS)]
+        for form in ((axes,), (axes[0], axes[1]), tuple(axes)):
+            assert_same_bits(
+                pyvista_validation.validate_axes, pure.validate_axes, *form, **options
+            )
+
+
+def test_validate_axes_agrees_on_random_axes(pure):
+    rng = np.random.default_rng(0)
+    for index in range(400):
+        rotation, _ = np.linalg.qr(rng.standard_normal((3, 3)))
+        axes = rotation + rng.standard_normal((3, 3)) * 10.0 ** rng.uniform(-12, 0) * (index % 2)
+        axes = axes * 10.0 ** rng.uniform(-3, 3, size=(3, 1))
+        options = AXES_OPTIONS[index % len(AXES_OPTIONS)]
+        for form in ((axes,), (axes[0], axes[1]), tuple(axes.tolist())):
+            assert_same_bits(
+                pyvista_validation.validate_axes, pure.validate_axes, *form, **options
+            )
+
+
 def rotation_inputs():
     """Return inputs for validate_rotation, valid and not."""
     nearly = np.eye(3)
