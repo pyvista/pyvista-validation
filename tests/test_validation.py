@@ -6,7 +6,9 @@ from fractions import Fraction
 import importlib.util
 import itertools
 import math
+import os
 import re
+import struct
 import subprocess
 import sys
 import types
@@ -14,6 +16,7 @@ from typing import NamedTuple
 from typing import Optional
 from typing import Union
 from typing import get_args
+import warnings
 
 import numpy as np
 import pytest
@@ -55,6 +58,7 @@ from pyvista_validation import validate_transform4x4
 from pyvista_validation._cast_array import _cast_to_list
 from pyvista_validation._cast_array import _cast_to_numpy
 from pyvista_validation._cast_array import _cast_to_tuple
+from pyvista_validation.check import _MIN_SIZE_TO_TEST_ORDER
 from pyvista_validation.check import _is_floating
 from pyvista_validation.check import _is_integer
 from pyvista_validation.check import _is_ndim
@@ -3488,3 +3492,522 @@ def test_range_matches_exact_arithmetic(kind, strict_lower, strict_upper):
             check_range(item, rng, strict_lower=strict_lower, strict_upper=strict_upper)
         with pytest.raises(ValueError, match=match):
             validate_array(item, must_be_in_range=rng, **kwargs)
+
+
+@pytest.mark.parametrize(
+    ('check', 'word', 'bound', 'passing', 'equal', 'failing'),
+    [
+        (check_greater_than, 'greater', 1, [2, 3], [1, 2], [0, 2]),
+        (check_less_than, 'less', 2, [0, 1], [1, 2], [2, 3]),
+    ],
+)
+@pytest.mark.parametrize('dtype', [np.int8, np.uint64, np.float16, np.float64, np.longdouble])
+def test_strict_and_inclusive_comparisons(check, word, bound, passing, equal, failing, dtype):
+    strict = f'x values must all be {word} than {bound}.'
+    inclusive = f'x values must all be {word} than or equal to {bound}.'
+    array = np.array(passing, dtype=dtype)
+    assert check(array, bound) is array
+    assert check(array, bound, strict=False) is array
+    array = np.array(equal, dtype=dtype)
+    assert check(array, bound, strict=False) is array
+    with pytest.raises(ValueError, match=re.escape(strict)):
+        check(array, bound, name='x')
+    array = np.array(failing, dtype=dtype)
+    with pytest.raises(ValueError, match=re.escape(strict)):
+        check(array, bound, name='x')
+    with pytest.raises(ValueError, match=re.escape(inclusive)):
+        check(array, bound, strict=False, name='x')
+
+
+@pytest.mark.parametrize('check', [check_greater_than, check_less_than])
+@pytest.mark.parametrize('strict', [True, False])
+@pytest.mark.parametrize('array', [[1.0, np.nan], np.array([np.nan]), np.nan, (np.nan, -1.0)])
+def test_comparisons_reject_nan(check, strict, array):
+    word = 'greater' if check is check_greater_than else 'less'
+    match = f'values must all be {word} than {"" if strict else "or equal to "}0.'
+    with pytest.raises(ValueError, match=re.escape(match)):
+        check(array, 0, strict=strict)
+
+
+def test_comparisons_of_signed_zero_and_infinity():
+    zeros = np.array([-0.0, 0.0])
+    assert check_greater_than(zeros, 0, strict=False) is zeros
+    assert check_less_than(zeros, -0.0, strict=False) is zeros
+    with pytest.raises(ValueError, match='greater than 0'):
+        check_greater_than(zeros, 0)
+    with pytest.raises(ValueError, match=re.escape('less than -0.0.')):
+        check_less_than(zeros, -0.0)
+    infinite = np.array([np.inf])
+    assert check_greater_than(infinite, 1e308) is infinite
+    with pytest.raises(ValueError, match='greater than inf'):
+        check_greater_than(infinite, np.inf)
+    assert check_greater_than(infinite, np.inf, strict=False) is infinite
+
+
+def test_comparisons_of_unsigned_values_with_a_negative_bound():
+    array = np.array([0, 2**64 - 1], dtype=np.uint64)
+    assert check_greater_than(array, -1) is array
+    assert check_greater_than(array, -(2**63)) is array
+    with pytest.raises(ValueError, match='less than -1'):
+        check_less_than(array, -1)
+    with pytest.raises(ValueError, match='less than or equal to -1'):
+        check_less_than(array, -1, strict=False)
+
+
+@pytest.mark.parametrize('value', [2**63 - 1, -(2**63), 2**63, 2**64, 2.5, np.float32(2)])
+def test_comparison_bounds_of_every_kind(value):
+    array = np.array([0.5])
+    if value > 0:
+        assert check_less_than(array, value) is array
+        with pytest.raises(ValueError, match=re.escape(f'greater than {value}.')):
+            check_greater_than(array, value)
+    else:
+        assert check_greater_than(array, value) is array
+        with pytest.raises(ValueError, match=re.escape(f'less than {value}.')):
+            check_less_than(array, value)
+
+
+@pytest.mark.parametrize('value', ['a', None, [1, 2], 1j, np.array([1, 2])])
+def test_comparison_bound_must_be_a_real_number(value):
+    with pytest.raises((TypeError, ValueError)):
+        check_greater_than([1, 2], value)
+    with pytest.raises((TypeError, ValueError)):
+        check_less_than([1, 2], value, strict=False)
+
+
+def test_comparison_bound_must_not_be_a_boolean():
+    with pytest.raises(TypeError, match='Value must have real numbers'):
+        check_greater_than([5, 6], True)
+    with pytest.raises(TypeError, match='Value must have real numbers'):
+        check_less_than([0], True)
+
+
+def test_exact_length_beyond_every_array_dtype_is_rejected():
+    with pytest.raises(TypeError, match='Object arrays are not supported'):
+        check_length([1, 2], exact_length=10**400)
+
+
+def test_strict_comparison_of_objects():
+    numbers = np.array([1, 2], dtype=object)
+    assert check_greater_than(numbers, 0) is numbers
+    assert check_less_than(numbers, 3) is numbers
+
+
+@pytest.mark.parametrize('ndim', [1, 2, 3])
+def test_check_sorted_on_each_axis(ndim):
+    shape = (2, 3, 4)[:ndim]
+    array = np.arange(np.prod(shape)).reshape(shape)
+    for axis in [None, *range(-ndim, ndim)]:
+        assert check_sorted(array, axis=axis, strict=True) is array
+        swapped = np.flip(array, axis=axis)
+        assert check_sorted(swapped, axis=axis, ascending=False, strict=True) is swapped
+        with pytest.raises(ValueError, match='must be sorted in ascending order'):
+            check_sorted(swapped, axis=axis)
+        for other in set(range(ndim)) - {np.arange(ndim)[axis] if axis is not None else None}:
+            if axis is not None:
+                assert check_sorted(np.flip(array, axis=other), axis=axis) is not None
+
+
+def test_check_sorted_only_compares_along_the_axis():
+    array = np.array([[1, 2], [0, 3]])
+    assert check_sorted(array) is array
+    assert check_sorted(array, axis=-1) is array
+    assert check_sorted(array, axis=1) is array
+    assert check_sorted(array, axis=np.int64(-1)) is array
+    for axis in (0, -2, None, np.int64(0)):
+        with pytest.raises(ValueError, match='must be sorted in ascending order'):
+            check_sorted(array, axis=axis)
+
+
+def test_check_sorted_of_non_contiguous_arrays():
+    reverse = np.arange(6.0)[::-1]
+    assert check_sorted(reverse, ascending=False, strict=True) is reverse
+    with pytest.raises(ValueError, match='must be sorted in ascending order'):
+        check_sorted(reverse)
+    columns = np.asfortranarray(np.arange(6).reshape(2, 3))
+    assert check_sorted(columns, axis=0, strict=True) is columns
+
+
+def test_check_sorted_axis_none_on_a_matrix():
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', PendingDeprecationWarning)
+        matrix = np.matrix([[3.0, 1.0]])
+    assert check_sorted(matrix, axis=None) is matrix
+    with pytest.raises(ValueError, match='must be sorted in ascending order'):
+        check_sorted(matrix)
+
+
+UNIQUE_SIZES = [
+    5,
+    _MIN_SIZE_TO_TEST_ORDER - 1,
+    _MIN_SIZE_TO_TEST_ORDER,
+    _MIN_SIZE_TO_TEST_ORDER + 1,
+]
+
+
+@pytest.mark.parametrize('size', UNIQUE_SIZES)
+@pytest.mark.parametrize('dtype', [np.int16, np.uint64, np.float32, np.float64, '>f8', '>i4'])
+def test_check_unique_on_sorted_and_unsorted_input(size, dtype):
+    ascending = np.arange(size).astype(dtype)
+    shuffled = np.random.default_rng(0).permutation(ascending)
+    for array in (ascending, ascending[::-1], shuffled, ascending.reshape(1, -1), ascending[::2]):
+        assert check_unique(array) is array
+        assert check_unique(array, equal_nan=False) is array
+    for index in (0, size // 2, size - 2):
+        repeated = ascending.copy()
+        repeated[index + 1] = repeated[index]
+        for array in (repeated, repeated[::-1], np.random.default_rng(1).permutation(repeated)):
+            with pytest.raises(ValueError, match='must not contain duplicate values'):
+                check_unique(array)
+
+
+@pytest.mark.parametrize('size', UNIQUE_SIZES)
+@pytest.mark.parametrize('dtype', [np.float32, np.float64, np.longdouble])
+def test_check_unique_on_sorted_input_with_nan(size, dtype):
+    ascending = np.arange(size).astype(dtype)
+    for index in (0, 1, -1):
+        one = ascending.copy()
+        one[index] = np.nan
+        assert check_unique(one) is one
+        assert check_unique(one, equal_nan=False) is one
+        two = one.copy()
+        two[-2] = np.nan
+        assert check_unique(two, equal_nan=False) is two
+        with pytest.raises(ValueError, match='must not contain duplicate values'):
+            check_unique(two)
+    zeros = ascending.copy()
+    zeros[:2] = [-0.0, 0.0]
+    with pytest.raises(ValueError, match='must not contain duplicate values'):
+        check_unique(zeros)
+    infinite = ascending.copy()
+    infinite[[0, -1]] = [-np.inf, np.inf]
+    assert check_unique(infinite) is infinite
+
+
+def test_check_unique_on_large_arrays_of_every_layout_and_kind():
+    size = 2 * _MIN_SIZE_TO_TEST_ORDER
+    ascending = np.arange(size)
+    grid = ascending.reshape(2, -1)
+    for array in (grid, grid.T, np.asfortranarray(grid), ascending.reshape(2, 2, -1)):
+        assert check_unique(array) is array
+    repeated = grid.copy()
+    repeated[1, 0] = repeated[0, -1]
+    with pytest.raises(ValueError, match='must not contain duplicate values'):
+        check_unique(repeated)
+    extremes = np.arange(size, dtype=np.uint64) + np.uint64(2**64 - size)
+    assert check_unique(extremes) is extremes
+    subclass = NdarraySubclass(ascending)
+    assert check_unique(subclass) is subclass
+    masked = np.ma.masked_array(ascending, mask=ascending > 5)
+    assert check_unique(masked) is masked
+    for other in (ascending.astype(complex), ascending.astype(str), ascending > size):
+        if other.dtype.kind == 'b':
+            with pytest.raises(ValueError, match='must not contain duplicate values'):
+                check_unique(other)
+        else:
+            assert check_unique(other) is other
+    values = list(range(size))
+    assert check_unique(values) is values
+    with pytest.raises(ValueError, match='must not contain duplicate values'):
+        check_unique([*values, 0])
+
+
+INTEGER_DTYPES = ['i1', 'i2', 'i4', 'i8', 'u1', 'u2', 'u4', 'u8', '>i2', '>u8']
+
+
+@pytest.mark.parametrize('dtype', INTEGER_DTYPES)
+def test_check_integer_accepts_every_integer_dtype(dtype):
+    info = np.iinfo(dtype)
+    arrays = [
+        np.array([info.min, 0, info.max], dtype=dtype),
+        np.array([], dtype=dtype),
+        np.array(info.max, dtype=dtype),
+        np.arange(12, dtype=dtype).reshape(3, 4)[::2, ::-1],
+        NdarraySubclass(np.array([1, 2], dtype=dtype)),
+        np.ma.masked_array(np.array([1, 2], dtype=dtype), mask=[True, False]),
+    ]
+    for array in arrays:
+        assert check_integer(array) is array
+        assert check_integer(array, strict=True) is array
+        assert validate_array(array, must_be_integer=True) is array
+
+
+def test_check_integer_on_other_dtypes():
+    whole = np.array([1.0, -2.0, 0.0, -0.0, 1e300])
+    assert check_integer(whole) is whole
+    for values in ([1.5], [np.nan], [1.0, 2.5]):
+        with pytest.raises(ValueError, match='must have integer-like values'):
+            check_integer(np.array(values))
+    with pytest.raises(TypeError, match='incorrect dtype'):
+        check_integer(whole, strict=True)
+    assert check_integer(7) == 7
+    assert check_integer([1, 2]) == [1, 2]
+    assert check_integer(2**70) == 2**70
+    with pytest.raises(TypeError):
+        check_integer(np.array(['a']))
+
+
+TUPLE_CASES = [
+    (np.array(1.5), 1.5),
+    (np.array(2), 2),
+    (np.array(True), True),
+    (np.array('a'), 'a'),
+    (np.array([1.5, 2.5]), (1.5, 2.5)),
+    (np.array([1, 2], dtype=np.uint8), (1, 2)),
+    (np.array([True, False]), (True, False)),
+    (np.array(['a', 'b']), ('a', 'b')),
+    (np.array([1.0, 2.0], dtype='>f4'), (1.0, 2.0)),
+    (np.array([]), ()),
+    (np.arange(6.0).reshape(2, 3), ((0.0, 1.0, 2.0), (3.0, 4.0, 5.0))),
+    (np.arange(6).reshape(2, 3)[:, ::2], ((0, 2), (3, 5))),
+    (np.asfortranarray(np.arange(4).reshape(2, 2)), ((0, 1), (2, 3))),
+    (np.array([['a'], ['b']]), (('a',), ('b',))),
+    (np.zeros((0, 3)), ()),
+    (np.zeros((3, 0)), ((), (), ())),
+    (np.arange(8).reshape(2, 2, 2), (((0, 1), (2, 3)), ((4, 5), (6, 7)))),
+    (np.zeros((2, 0, 3)), ((), ())),
+    (np.zeros((1, 1, 1, 1)), ((((0.0,),),),)),
+    (NdarraySubclass([[1, 2]]), ((1, 2),)),
+    (np.ma.masked_array([1.0, 2.0], mask=[False, True]), (1.0, None)),
+]
+
+
+def nested_types(obj):
+    """Return the types of an object and of everything nested in it."""
+    if isinstance(obj, (tuple, list)):
+        return (type(obj), [nested_types(item) for item in obj])
+    return type(obj)
+
+
+@pytest.mark.parametrize(('array', 'expected'), TUPLE_CASES)
+def test_to_tuple_nesting_and_element_types(array, expected):
+    for result in (
+        _cast_to_tuple(array),
+        validate_array(array, to_tuple=True, must_be_real=False),
+    ):
+        assert result == expected
+        assert nested_types(result) == nested_types(expected)
+    as_list = validate_array(array, to_list=True, must_be_real=False)
+    assert nested_types(as_list) == nested_types(_cast_to_list(array))
+
+
+def test_cast_to_tuple_of_sequences_and_objects():
+    assert _cast_to_tuple([[1, 2], [3, 4]]) == ((1, 2), (3, 4))
+    assert _cast_to_tuple((1.5,)) == (1.5,)
+    assert _cast_to_tuple(3) == 3
+    with pytest.raises(TypeError, match='Object arrays are not supported'):
+        _cast_to_tuple(np.array([1, 2], dtype=object))
+    with pytest.raises(TypeError, match='Object arrays are not supported'):
+        _cast_to_tuple(np.array([[1, None]], dtype=object))
+
+
+@pytest.mark.parametrize('sized', [[1, 2, 3], (1, 2, 3), 'abc', np.zeros((3, 2)), range(3)])
+def test_check_length_with_one_exact_length(sized):
+    assert check_length(sized, exact_length=3) is sized
+    assert check_length(sized, 3) is sized
+    for wrong in (2, 0, -3, 2**63 - 1, 2**63, 2**70):
+        match = f'Array must have a length equal to any of: {wrong}. Got length 3 instead.'
+        with pytest.raises(ValueError, match=re.escape(match)):
+            check_length(sized, exact_length=wrong)
+
+
+def test_check_length_with_exact_lengths_that_are_not_python_ints():
+    assert check_length([1, 2, 3], exact_length=3.0) == [1, 2, 3]
+    assert check_length([1, 2, 3], exact_length=np.int64(3)) == [1, 2, 3]
+    assert check_length([1], exact_length=True) == [1]
+    with pytest.raises(ValueError, match='any of: True'):
+        check_length([1, 2, 3], exact_length=True)
+    with pytest.raises(ValueError, match='integer-like'):
+        check_length([1, 2, 3], exact_length=2.5)
+    with pytest.raises(TypeError):
+        check_length([1, 2, 3], exact_length='3')
+
+
+@pytest.mark.parametrize(
+    ('array', 'ndim'),
+    [(1.5, 0), ([1, 2], 1), (np.eye(3), 2), (np.zeros((1, 2, 3)), 3), ([[]], 2), ('abc', 0)],
+)
+def test_check_ndim_with_one_number_of_dimensions(array, ndim):
+    assert check_ndim(array, ndim) is array
+    for wrong in (ndim + 1, -1, 2**63 - 1, 2**63):
+        match = f'x has the incorrect number of dimensions. Got {ndim}, expected {wrong}.'
+        with pytest.raises(ValueError, match=re.escape(match)):
+            check_ndim(array, wrong, name='x')
+
+
+def test_check_ndim_rejects_what_is_not_an_array_or_a_number_of_dimensions():
+    with pytest.raises(TypeError, match='Object arrays are not supported'):
+        check_ndim(np.array([1], dtype=object), 1)
+    with pytest.raises(ValueError, match='Input cannot be cast'):
+        check_ndim([[1, 2], [3]], 1)
+    with pytest.raises(TypeError, match="ndim has incorrect dtype of 'bool'"):
+        check_ndim(np.eye(3), True)
+    with pytest.raises(TypeError, match="ndim has incorrect dtype of 'float64'"):
+        check_ndim(np.eye(3), 1.0)
+    assert check_ndim(np.eye(3), 2.0) is not None
+
+
+SPECIAL_VALUES = [
+    np.nan, struct.unpack('<d', struct.pack('<Q', 0x7FF8000000ABCDEF))[0], np.inf, -np.inf, -0.0,
+    5e-324, 1.7976931348623157e308, 1 / 3, -1e-310, 2.0**63, 0.1, -7.0, 1e-5, 3.0, 0.0, 1.0,
+]  # fmt: skip
+
+
+@needs_vtk
+@pytest.mark.parametrize('size', [3, 4])
+def test_array_from_vtkmatrix_copies_every_bit(size):
+    expected = np.array(SPECIAL_VALUES[: size * size]).reshape(size, size)
+    matrix = vtkMatrix3x3() if size == 3 else vtkMatrix4x4()
+    matrix.DeepCopy(expected.ravel().tolist())
+    elements = [[matrix.GetElement(i, j) for j in range(size)] for i in range(size)]
+    actual = _array_from_vtkmatrix(matrix, shape=(size, size))
+    assert actual.tobytes() == expected.tobytes()
+    assert actual.tobytes() == np.array(elements).tobytes()
+    assert type(actual) is np.ndarray
+    assert actual.dtype == np.dtype(np.float64)
+    assert actual.shape == (size, size)
+    assert actual.flags.owndata
+    assert actual.flags.c_contiguous
+    assert actual.flags.writeable
+
+
+@pytest.mark.parametrize('data', ['_p_double', '_p_double_pointer', (1.0, 2.0), [1.0] * 9])
+def test_array_from_vtkmatrix_reads_elements_without_whole_data(data):
+    class Matrix:
+        """A matrix whose data is not a tuple of all its elements."""
+
+        def GetData(self):  # noqa: N802
+            return data
+
+        def GetElement(self, i, j):  # noqa: N802
+            return 10.0 * i + j
+
+    actual = _array_from_vtkmatrix(Matrix(), shape=(3, 3))
+    assert np.array_equal(actual, [[0, 1, 2], [10, 11, 12], [20, 21, 22]])
+
+
+def transform_objects():
+    """Return VTK and SciPy transforms with the 4x4 and 3x3 arrays they stand for."""
+    cases = []
+    if HAS_VTK:
+        values3 = np.array(SPECIAL_VALUES[:9]).reshape(3, 3)
+        values4 = np.arange(16.0).reshape(4, 4) / 7
+        padded = np.eye(4)
+        padded[:3, :3] = values3
+        transform = vtkTransform()
+        transform.Translate(1, 2, 3)
+        transform.Scale(2, 3, 4)
+        moved = np.diag([2.0, 3.0, 4.0, 1.0])
+        moved[:3, 3] = [1, 2, 3]
+        cases += [
+            pytest.param(
+                lambda: vtkmatrix_from_array(values3), padded, values3, id='vtkMatrix3x3'
+            ),
+            pytest.param(lambda: vtkmatrix_from_array(values4), values4, None, id='vtkMatrix4x4'),
+            pytest.param(lambda: transform, moved, None, id='vtkTransform'),
+        ]
+    if HAS_SCIPY:
+        rotation = Rotation.from_euler('xyz', [10, 20, 30], degrees=True)
+        matrix = rotation.as_matrix()
+        padded_rotation = np.eye(4)
+        padded_rotation[:3, :3] = matrix
+        cases.append(pytest.param(lambda: rotation, padded_rotation, matrix, id='Rotation'))
+    return cases
+
+
+def assert_new_float64_array(actual, expected):
+    """Assert that a result is a new float64 array with exactly the expected bytes."""
+    assert type(actual) is np.ndarray
+    assert actual.dtype == np.dtype(np.float64)
+    assert actual.shape == expected.shape
+    assert actual.tobytes() == expected.tobytes()
+    assert actual.flags.c_contiguous
+    assert actual.flags.writeable
+
+
+@pytest.mark.parametrize(('make', 'expected4', 'expected3'), transform_objects())
+@pytest.mark.parametrize('must_be_finite', [True, False])
+def test_transform_objects_on_the_first_and_later_calls(
+    make, expected4, expected3, must_be_finite
+):
+    transform = make()
+    for name in ('vtkMatrix3x3', 'vtkMatrix4x4', 'vtkTransform', 'Rotation'):
+        vars(_lazy_import).pop(name, None)
+    rejected = must_be_finite and not np.isfinite(expected4).all()
+    for _ in range(3):
+        if rejected:
+            for function in (validate_transform4x4, validate_transform3x3):
+                with pytest.raises(ValueError, match='Transform must have finite values'):
+                    function(transform)
+            continue
+        actual = validate_transform4x4(transform, must_be_finite=must_be_finite)
+        assert_new_float64_array(actual, expected4)
+        if expected3 is None:
+            with pytest.raises(TypeError, match='Input transform must be one of'):
+                validate_transform3x3(transform, must_be_finite=must_be_finite)
+        else:
+            actual = validate_transform3x3(transform, must_be_finite=must_be_finite)
+            assert_new_float64_array(actual, expected3)
+    with pytest.raises(TypeError, match='Name must be an instance of'):
+        validate_transform4x4(transform, name=1)
+    with pytest.raises(TypeError, match='Name must be an instance of'):
+        validate_transform3x3(transform, name=1)
+
+
+@needs_vtk
+def test_transform_subclasses_of_vtk_classes():
+    class Matrix(vtkMatrix4x4):
+        """A subclass of a VTK matrix."""
+
+    class Transform(vtkTransform):
+        """A subclass of a VTK transform."""
+
+    for _ in range(2):
+        assert np.array_equal(validate_transform4x4(Matrix()), np.eye(4))
+        assert np.array_equal(validate_transform4x4(Transform()), np.eye(4))
+
+
+@needs_scipy
+def test_transform_rejects_several_rotations():
+    for _ in range(2):
+        for count in (1, 2):
+            rotations = Rotation.from_euler('z', [[10]] * count, degrees=True)
+            match = f'Transform has shape ({count}, 3, 3) which is not allowed.'
+            with pytest.raises(ValueError, match=re.escape(match)):
+                validate_transform3x3(rotations)
+            with pytest.raises(ValueError, match=re.escape(match)):
+                validate_transform4x4(rotations)
+
+
+@needs_scipy
+def test_transform_rejects_an_empty_stack_of_rotations():
+    validate_transform4x4(Rotation.from_euler('z', 90, degrees=True))
+    try:
+        rotations = Rotation.from_matrix(np.zeros((0, 3, 3)))
+    except ValueError:
+        pytest.skip('This SciPy has no empty rotations')
+    with pytest.raises(ValueError, match=r'Transform has shape \(0,\) '):
+        validate_transform4x4(rotations)
+
+
+def test_transforms_of_arrays_import_no_optional_dependency():
+    code = """
+import sys
+import numpy as np
+import pyvista_validation as pv
+from pyvista_validation import _lazy_import
+
+for _ in range(2):
+    pv.validate_transform4x4(np.eye(4))
+    pv.validate_transform4x4(np.eye(3).tolist())
+    pv.validate_transform3x3(np.eye(3))
+    pv.validate_transform3x3(tuple(map(tuple, np.eye(3))))
+    pv.validate_rotation(np.eye(3))
+    pv.validate_axes([1, 0, 0], [0, 1, 0])
+assert 'vtkmodules' not in sys.modules
+assert 'scipy' not in sys.modules
+assert not {'vtkMatrix3x3', 'vtkMatrix4x4', 'vtkTransform', 'Rotation'} & set(vars(_lazy_import))
+"""
+    for accelerate in ('true', 'false'):
+        env = {**os.environ, 'PYVISTA_VALIDATION_ACCELERATE': accelerate}
+        assert subprocess.run([sys.executable, '-c', code], check=False, env=env).returncode == 0

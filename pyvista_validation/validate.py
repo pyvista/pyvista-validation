@@ -1289,14 +1289,30 @@ def validate_transform4x4(
 
     """
     check_string(name, name='Name')
+    kind = type(transform)
+    matrix3x3: _lazy_import.vtkMatrix3x3 | npt.NDArray[np.float64] | None = None
+    if not (kind is np.ndarray or kind is list or kind is tuple):
+        if kind is _imported('vtkMatrix4x4'):
+            matrix4x4 = cast('_lazy_import.vtkMatrix4x4', transform)
+            return _validate_vtkmatrix(matrix4x4, (4, 4), must_be_finite, name)
+        if kind is _imported('vtkTransform'):
+            matrix = cast('_lazy_import.vtkTransform', transform).GetMatrix()
+            return _validate_vtkmatrix(matrix, (4, 4), must_be_finite, name)
+        if kind is _imported('vtkMatrix3x3'):
+            matrix3x3 = cast('_lazy_import.vtkMatrix3x3', transform)
+        else:
+            matrix3x3 = _single_rotation_matrix(transform)
     try:
-        # VTK and SciPy objects raise TypeError here and are handled below
-        arr = validate_array(
-            cast('MatrixLikeFloat', transform),
-            must_have_shape=[(3, 3), (4, 4)],
-            must_be_finite=must_be_finite,
-            name=name,
-        )
+        if matrix3x3 is None:
+            # Other VTK and SciPy objects raise TypeError here and are handled below
+            arr = validate_array(
+                cast('MatrixLikeFloat', transform),
+                must_have_shape=[(3, 3), (4, 4)],
+                must_be_finite=must_be_finite,
+                name=name,
+            )
+        else:
+            arr = validate_transform3x3(matrix3x3, must_be_finite=must_be_finite, name=name)
     except TypeError:
         # Not a real array; only now touch the lazy VTK and SciPy imports
         if isinstance(transform, _lazy_import.vtkMatrix4x4):
@@ -1385,8 +1401,16 @@ def validate_transform3x3(
 
     """
     check_string(name, name='Name')
+    kind = type(transform)
+    if not (kind is np.ndarray or kind is list or kind is tuple):
+        if kind is _imported('vtkMatrix3x3'):
+            matrix3x3 = cast('_lazy_import.vtkMatrix3x3', transform)
+            return _validate_vtkmatrix(matrix3x3, (3, 3), must_be_finite, name)
+        matrix = _single_rotation_matrix(transform)
+        if matrix is not None:
+            return validate_transform3x3(matrix, must_be_finite=must_be_finite, name=name)
     try:
-        # VTK and SciPy objects raise TypeError here and are handled below
+        # Other VTK and SciPy objects raise TypeError here and are handled below
         return validate_array(
             cast('MatrixLikeFloat', transform),
             must_have_shape=(3, 3),
@@ -1412,6 +1436,19 @@ def validate_transform3x3(
         f'Got {reprlib.repr(transform)} with type {type(transform)} instead.'
     )
     raise TypeError(error_message)
+
+
+def _imported(name: str, /) -> type[object] | None:
+    """Return an optional VTK or SciPy class if it is already imported, else None."""
+    return cast('type[object] | None', vars(_lazy_import).get(name))
+
+
+def _single_rotation_matrix(obj: object, /) -> npt.NDArray[np.float64] | None:
+    """Return the matrix of one rotation of the SciPy class, if that is already imported."""
+    if type(obj) is not _imported('Rotation'):
+        return None
+    matrix = cast('_lazy_import.Rotation[tuple[()]]', obj).as_matrix()
+    return matrix if matrix.shape == (3, 3) else None
 
 
 def _is_array_like(obj: object) -> bool:
@@ -1443,8 +1480,12 @@ def _array_from_vtkmatrix(
 ) -> npt.NDArray[np.float64]:
     """Convert a vtk matrix to an array."""
     array = np.zeros(shape)
-    for i, j in itertools.product(range(shape[0]), range(shape[1])):
-        array[i, j] = matrix.GetElement(i, j)
+    data = matrix.GetData()
+    if type(cast('object', data)) is tuple and len(data) == array.size:
+        array.flat = data
+    else:
+        for i, j in itertools.product(range(shape[0]), range(shape[1])):
+            array[i, j] = matrix.GetElement(i, j)
     return array
 
 
