@@ -3119,6 +3119,12 @@ def test_dtype_out_that_equals_another_object_is_not_taken_for_it():
     assert validate_array([1.0, 2.0], dtype_out=np.int8(1)).dtype == np.int8
 
 
+@pytest.mark.skipif(np.__version__ < '2', reason='needs StringDType')
+def test_dtype_out_that_has_no_hash():
+    dtype = np.dtypes.StringDType(na_object=[])
+    assert validate_array([1, 2], dtype_out=dtype).tolist() == ['1', '2']
+
+
 def test_dtype_out_float_is_not_range_checked():
     assert validate_array([2**62 + 1], dtype_out=float).tolist() == [float(2**62)]
     assert validate_array(np.array([300]), dtype_out=np.float16).tolist() == [300.0]
