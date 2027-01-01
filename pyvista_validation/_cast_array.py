@@ -120,7 +120,14 @@ def _cast_to_tuple(arr: _AnyArrayLikeOrScalar, /) -> _ToAnyTuple:
         Tuple or nested tuple array.
 
     """
-    return cast('_ToAnyTuple', _to_tuple(_cast_to_list(arr)))
+    if type(arr) is not np.ndarray or arr.dtype.kind == 'O':
+        return cast('_ToAnyTuple', _to_tuple(_cast_to_list(arr)))
+    # The lists of a 1-D or 2-D array hold no deeper list
+    if arr.ndim == 1:
+        return cast('_ToAnyTuple', tuple(cast('list[object]', _tolist(arr))))
+    if arr.ndim == 2:
+        return cast('_ToAnyTuple', tuple(map(tuple, cast('list[list[object]]', _tolist(arr)))))
+    return cast('_ToAnyTuple', _to_tuple(_tolist(arr)))
 
 
 # fmt: off
@@ -266,7 +273,7 @@ def _asarray(
     )
 
 
-def _tolist(array: npt.NDArray[_AnyScalar], /) -> _ToAnyList:
+def _tolist(array: npt.NDArray[np.generic[object]], /) -> _ToAnyList:
     """Convert an array to nested lists, typing what NumPy leaves as ``Any``."""
     return cast('_ToAnyList', array.tolist())
 
