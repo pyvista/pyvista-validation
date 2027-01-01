@@ -1876,7 +1876,8 @@ def test_validate_arrayN_unsigned_rejects_fractions():  # noqa: N802
 
 def test_validate_arrayN_unsigned_dtype_out_must_be_integral():  # noqa: N802
     assert validate_arrayN_unsigned([1], dtype_out=np.uint8).dtype == np.uint8
-    with pytest.raises(TypeError, match=re.escape("must be a subtype of <class 'numpy.integer'>")):
+    match = "dtype_out must be an integer dtype. Got <class 'float'> instead."
+    with pytest.raises(TypeError, match=match):
         validate_arrayN_unsigned([1], dtype_out=float)
 
 
@@ -3158,6 +3159,68 @@ def test_copy_does_not_copy_a_new_array_again(value, monkeypatch):
     out = _cast_to_numpy(value, copy=True)
     assert out is made[0]
     assert _CountingArray.copies == 0
+
+
+def test_validate_arrayN_unsigned_applies_strict_bounds_to_the_given_range_only():  # noqa: N802
+    kwargs = {'dtype_out': np.int8, 'must_be_in_range': [0, 1000], 'strict_upper_bound': True}
+    out = validate_arrayN_unsigned([127], **kwargs)
+    assert out.tolist() == [127]
+    assert out.dtype == np.int8
+    assert validate_arrayN_unsigned([0, 5], strict_lower_bound=True).tolist() == [0, 5]
+    assert validate_arrayN_unsigned([127], dtype_out=np.int8, strict_upper_bound=True) == [127]
+    with pytest.raises(ValueError, match='must all be less than 127'):
+        validate_arrayN_unsigned([127], must_be_in_range=[0, 127], strict_upper_bound=True)
+    with pytest.raises(ValueError, match='must all be greater than 1'):
+        validate_arrayN_unsigned([1], must_be_in_range=[1, 5], strict_lower_bound=True)
+
+
+@pytest.mark.parametrize('kwargs', [{}, {'must_be_in_range': [0, 1000]}], ids=['default', 'range'])
+@pytest.mark.parametrize('strict', [{}, {'strict_upper_bound': True}], ids=['inclusive', 'strict'])
+def test_validate_arrayN_unsigned_rejects_values_beyond_the_dtype(kwargs, strict):  # noqa: N802
+    match = 'Array values must all be less than or equal to 127 to have dtype int8.'
+    with pytest.raises(ValueError, match=match):
+        validate_arrayN_unsigned([128], dtype_out=np.int8, **kwargs, **strict)
+
+
+@pytest.mark.parametrize('output', ['to_list', 'to_tuple'])
+@pytest.mark.parametrize(
+    'value',
+    [np.array([2**63], dtype=np.uint64), [2**63, 1.0], 2**70],
+    ids=['uint64', 'sequence', 'number'],
+)
+def test_validate_arrayN_unsigned_rejects_a_list_beyond_the_builtin_int(value, output):  # noqa: N802
+    limit = np.iinfo(int).max
+    match = f'values must all be less than or equal to {limit} to have dtype'
+    with pytest.raises(ValueError, match=match):
+        validate_arrayN_unsigned(value, **{output: True})
+
+
+@pytest.mark.parametrize(
+    ('rng', 'shape'), [([0, 10, 20], '(3,)'), (5, '()'), ([], '(0,)'), ([[0, 10]], '(1, 2)')]
+)
+def test_validate_arrayN_unsigned_validates_the_range_like_check_range(rng, shape):  # noqa: N802
+    match = re.escape(f'Range has shape {shape} which is not allowed. Shape must be 2.')
+    with pytest.raises(ValueError, match=match):
+        check_range([5], rng)
+    with pytest.raises(ValueError, match=match):
+        validate_arrayN_unsigned([5], must_be_in_range=rng)
+
+
+@pytest.mark.parametrize(
+    'dtype_out',
+    [None, 'bad', 'timedelta64[s]', float, bool, complex, [1, 2], np.float32],
+    ids=repr,
+)
+def test_validate_arrayN_unsigned_names_dtype_out_when_it_is_not_an_integer(dtype_out):  # noqa: N802
+    with pytest.raises(TypeError, match=r'dtype_out must be an integer dtype. Got .* instead.'):
+        validate_arrayN_unsigned([5], dtype_out=dtype_out)
+
+
+@pytest.mark.parametrize('dtype_out', [int, np.uint8, 'uint16', np.dtype('>i2'), np.intp])
+def test_validate_arrayN_unsigned_keeps_accepting_integer_dtypes(dtype_out):  # noqa: N802
+    out = validate_arrayN_unsigned((1.0, 2.0, 3.0), dtype_out=dtype_out, must_be_in_range=[1, 3])
+    assert out.tolist() == [1, 2, 3]
+    assert out.dtype == np.dtype(dtype_out)
 
 
 @pytest.mark.filterwarnings('ignore:the matrix subclass:PendingDeprecationWarning')

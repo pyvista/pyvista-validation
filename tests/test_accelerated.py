@@ -1080,6 +1080,38 @@ def test_copy_agrees(kind, copy, as_any, pure):
             assert not actual[2] or kind == 'empty'
 
 
+UNSIGNED_RANGES = [
+    None, [0, 1000], [0, 10, 20], 5, [], [1, 0], (0, 127), [5, 5], [0, np.inf], [-5, 10],
+    [[0, 10]],
+    [0.5, 2.5], 'ab', [0, 2**64], np.array([0, 200], dtype=np.uint8), [0, np.nan], [None, 3],
+]  # fmt: skip
+UNSIGNED_DTYPES = [
+    int, np.int8, np.uint8, 'uint16', np.int64, np.uint64, '>i2', float, bool, None, 'bad',
+    'timedelta64[s]', complex, [1, 2],
+]  # fmt: skip
+UNSIGNED_INPUTS = [
+    [127], [128], [0], [5], [255], [256], [2**31], [2**63], [2**64 - 1], 2**70, [-1], [1.5],
+    (1.0, 2.0), 42, [[1, 2]], np.array([2**63], dtype=np.uint64), np.array([200], dtype=np.uint8),
+    [2**63, 1.0], [2**53 + 1, 1.0], [], [3, 1, 2], 2.0**70,
+]  # fmt: skip
+
+
+@pytest.mark.parametrize('dtype_out', UNSIGNED_DTYPES, ids=repr)
+@pytest.mark.parametrize(
+    'strict', [{}, {'strict_upper_bound': True}, {'strict_lower_bound': True}], ids=repr
+)
+def test_unsigned_ranges_agree(dtype_out, strict, pure):
+    fast, slow = pyvista_validation.validate_arrayN_unsigned, pure.validate_arrayN_unsigned
+    outputs = ({}, {'to_list': True}, {'to_tuple': True})
+    for rng, value, output in itertools.product(UNSIGNED_RANGES, UNSIGNED_INPUTS, outputs):
+        kwargs = {'dtype_out': dtype_out, **strict, **output}
+        if rng is not None:
+            kwargs['must_be_in_range'] = rng
+        assert_same(fast, slow, value, **kwargs)
+    for value in UNSIGNED_INPUTS:
+        assert_same(fast, slow, value, **strict)
+
+
 ITERABLES = {
     'generator': lambda: (i for i in range(3)),
     'iterator': lambda: iter([0, 1, 2]),

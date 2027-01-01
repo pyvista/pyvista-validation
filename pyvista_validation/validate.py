@@ -1968,7 +1968,7 @@ def validate_arrayN_unsigned(  # noqa: N802
     * have shape ``(N,)`` or can be reshaped to ``(N,)``
     * are integer-like
     * are non-negative
-    * can be represented by the output data type
+    * can be represented by the output data type, whatever ``must_be_in_range`` allows
 
     The returned array is formatted so that its values:
 
@@ -2037,19 +2037,20 @@ def validate_arrayN_unsigned(  # noqa: N802
     # Set default dtype out but allow overriding as long as the dtype
     # is also integral
     dtype_out = kwargs.setdefault('dtype_out', int)
-    if dtype_out is not int:
-        check_subdtype(cast('_DTypeLike', dtype_out), np.integer)
-
+    limits = None if dtype_out is None else _integer_limits(dtype_out)
+    if dtype_out is None or limits is None:
+        msg = f'dtype_out must be an integer dtype. Got {reprlib.repr(dtype_out)} instead.'
+        raise TypeError(msg)
     _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_be_integer', True)
     _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_be_nonnegative', True)
-
-    # Report a value above what the output dtype can hold as a range error
-    limit = cast('_Limits', _integer_limits(cast('_DTypeLike', dtype_out)))[1]
-    user_range = kwargs.get('must_be_in_range')
-    rng = _cast_to_numpy([0, limit] if user_range is None else user_range)
-    kwargs['must_be_in_range'] = [rng.item(0), min(rng.item(1), limit)]
-
-    return cast('_ArrayNUnsignedOut', validate_arrayN(arr, reshape=reshape, **kwargs))
+    name = kwargs.get('name', 'Array')
+    if _is_huge_int(arr) and cast('int', arr) > 0:
+        _check_within(0, cast('int', arr), limits, dtype_out, name)
+    out = cast('_ArrayNUnsignedOut', validate_arrayN(arr, reshape=reshape, **kwargs))
+    # A list or tuple of the builtin int is not cast, so it can hold more than the dtype does
+    if dtype_out is int and not isinstance(out, np.ndarray) and out:
+        _check_within(0, max(out), limits, dtype_out, name)
+    return out
 
 
 # fmt: off

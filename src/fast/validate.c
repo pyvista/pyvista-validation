@@ -689,25 +689,19 @@ static PyObject *fast_validate_arrayN(PyObject *const *args, Py_ssize_t nargs, P
     return array_core(a);
 }
 
-static const int UNSIGNED_FIXED[] = {A_SHAPE, A_RESHAPE, A_INTEGER, A_NONNEGATIVE, A_RANGE};
+static const int UNSIGNED_FIXED[] = {A_SHAPE, A_RESHAPE, A_BROADCAST, A_INTEGER, A_NONNEGATIVE};
 
-/* The largest value of an integer dtype as a Python int, or NULL for another dtype. */
-static PyObject *integer_limit(PyObject *dtype)
+/* Whether an object names an integer dtype. */
+static int is_integer_dtype(PyObject *dtype)
 {
     PyArray_Descr *descr = NULL;
-    if (!PyArray_DescrConverter(dtype, &descr)) {
+    if (dtype == Py_None || !PyArray_DescrConverter(dtype, &descr)) {
         PyErr_Clear();
-        return NULL;
+        return 0;
     }
     int typenum = descr->type_num;
-    int bits = 8 * (int)PyDataType_ELSIZE(descr);
     Py_DECREF(descr);
-    if (!PyTypeNum_ISINTEGER(typenum)) {
-        return NULL;
-    }
-    npy_uint64 limit = PyTypeNum_ISUNSIGNED(typenum) ? (bits == 64 ? NPY_MAX_UINT64 : ((npy_uint64)1 << bits) - 1)
-                                                     : ((npy_uint64)1 << (bits - 1)) - 1;
-    return PyLong_FromUnsignedLongLong(limit);
+    return PyTypeNum_ISINTEGER(typenum);
 }
 
 static PyObject *fast_validate_arrayN_unsigned(PyObject *const *args, Py_ssize_t nargs,
@@ -720,20 +714,13 @@ static PyObject *fast_validate_arrayN_unsigned(PyObject *const *args, Py_ssize_t
     if (a[A_DTYPE_OUT] == NULL) {
         a[A_DTYPE_OUT] = spec.int_type;
     }
-    PyObject *limit = integer_limit(a[A_DTYPE_OUT]);
-    if (limit == NULL) {
+    if (!is_integer_dtype(a[A_DTYPE_OUT])) {
         RETURN_FALLBACK;
     }
-    PyObject *range = Py_BuildValue("[iN]", 0, limit);
-    if (range == NULL) {
-        return NULL;
-    }
-    a[A_RANGE] = range;
+    /* The cast to the integer dtype declines for a value that it cannot hold */
     a[A_INTEGER] = Py_True;
     a[A_NONNEGATIVE] = Py_True;
-    PyObject *result = array_core(a);
-    Py_DECREF(range);
-    return result;
+    return array_core(a);
 }
 
 static PyObject *fast_validate_array3(PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
