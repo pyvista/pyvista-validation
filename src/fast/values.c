@@ -262,13 +262,50 @@ static void trim_unsigned_limits(limit *low, limit *high, npy_uint64 highest)
     }
 }
 
+/* Both bounds in one loop, for two limits that compare the same way. */
+#define PAIR_LOOPS(X, low_value, high_value)                                                   \
+    switch (2 * low->strict + high->strict) {                                                   \
+        case 0: BLOCK_LOOP((X >= low_value) & (X <= high_value)) break;                         \
+        case 1: BLOCK_LOOP((X >= low_value) & (X < high_value)) break;                          \
+        case 2: BLOCK_LOOP((X > low_value) & (X <= high_value)) break;                          \
+        default: BLOCK_LOOP((X > low_value) & (X < high_value)) break;                          \
+    }
+
+/* Whether two limits compare the same way, so that one loop tests both. */
+static inline int limits_pair(const limit *low, const limit *high)
+{
+    return low->kind == high->kind && (low->kind == L_DBL || low->kind == L_INT || low->kind == L_UINT);
+}
+
+/* Each check has a second function for a pair of limits; two finite bounds leave no NaN. */
 #define DEFINE_FLOAT_CHECK(NAME, CTYPE, FABS, FLOOR, LARGEST)                                   \
+    NPY_NOINLINE int NAME##_between(const CTYPE *x, npy_intp n, npy_intp step,                  \
+                                    const values_spec *s, const limit *low, const limit *high,  \
+                                    int nonnegative)                                            \
+    {                                                                                           \
+        int finite = s->finite && !(isfinite(low->d) && isfinite(high->d));                     \
+        for (npy_intp start = 0; start < n; start += BLOCK) {                                   \
+            npy_intp end = start + BLOCK < n ? start + BLOCK : n;                               \
+            int bad = 0;                                                                        \
+            if (finite) BLOCK_LOOP(FABS(x[k * step]) <= LARGEST)                                \
+            if (nonnegative) BLOCK_LOOP(x[k * step] >= 0)                                       \
+            if (s->integer) BLOCK_LOOP(x[k * step] == FLOOR(x[k * step]))                       \
+            PAIR_LOOPS((double)x[k * step], low->d, high->d)                                    \
+            if (bad) {                                                                          \
+                return 0;                                                                       \
+            }                                                                                   \
+        }                                                                                       \
+        return 1;                                                                               \
+    }                                                                                           \
     static int NAME(const CTYPE *x, npy_intp n, npy_intp step, const values_spec *s)            \
     {                                                                                           \
         limit low = float_limit(&s->low, s->low_set, s->strict_low, 1);                         \
         limit high = float_limit(&s->high, s->high_set, s->strict_high, 0);                     \
         int nonnegative = s->nonnegative;                                                       \
         trim_float_limits(&low, &high, &nonnegative);                                           \
+        if (limits_pair(&low, &high)) {                                                         \
+            return NAME##_between(x, n, step, s, &low, &high, nonnegative);                     \
+        }                                                                                       \
         for (npy_intp start = 0; start < n; start += BLOCK) {                                   \
             npy_intp end = start + BLOCK < n ? start + BLOCK : n;                               \
             int bad = 0;                                                                        \
@@ -282,13 +319,37 @@ static void trim_unsigned_limits(limit *low, limit *high, npy_uint64 highest)
         }                                                                                       \
         return 1;                                                                               \
     }
+#define DEFINE_INTEGER_BETWEEN(NAME, CTYPE, WIDE, FIELD)                                        \
+    NPY_NOINLINE int NAME##_between(const CTYPE *x, npy_intp n, npy_intp step, const limit *low, \
+                                    const limit *high, int nonnegative)                         \
+    {                                                                                           \
+        for (npy_intp start = 0; start < n; start += BLOCK) {                                   \
+            npy_intp end = start + BLOCK < n ? start + BLOCK : n;                               \
+            int bad = 0;                                                                        \
+            if (nonnegative) BLOCK_LOOP(x[k * step] >= 0)                                       \
+            if (low->kind == L_DBL) {                                                           \
+                PAIR_LOOPS((double)x[k * step], low->d, high->d)                                \
+            }                                                                                   \
+            else {                                                                              \
+                PAIR_LOOPS((WIDE)x[k * step], low->FIELD, high->FIELD)                          \
+            }                                                                                   \
+            if (bad) {                                                                          \
+                return 0;                                                                       \
+            }                                                                                   \
+        }                                                                                       \
+        return 1;                                                                               \
+    }
 #define DEFINE_SIGNED_CHECK(NAME, CTYPE, LOWEST, HIGHEST)                                       \
+    DEFINE_INTEGER_BETWEEN(NAME, CTYPE, npy_int64, i)                                           \
     static int NAME(const CTYPE *x, npy_intp n, npy_intp step, const values_spec *s)            \
     {                                                                                           \
         limit low = signed_limit(&s->low, s->low_set, s->strict_low, 1);                        \
         limit high = signed_limit(&s->high, s->high_set, s->strict_high, 0);                    \
         int nonnegative = s->nonnegative;                                                       \
         trim_signed_limits(&low, &high, LOWEST, HIGHEST, &nonnegative);                         \
+        if (limits_pair(&low, &high)) {                                                         \
+            return NAME##_between(x, n, step, &low, &high, nonnegative);                        \
+        }                                                                                       \
         for (npy_intp start = 0; start < n; start += BLOCK) {                                   \
             npy_intp end = start + BLOCK < n ? start + BLOCK : n;                               \
             int bad = 0;                                                                        \
@@ -301,11 +362,15 @@ static void trim_unsigned_limits(limit *low, limit *high, npy_uint64 highest)
         return 1;                                                                               \
     }
 #define DEFINE_UNSIGNED_CHECK(NAME, CTYPE, HIGHEST)                                             \
+    DEFINE_INTEGER_BETWEEN(NAME, CTYPE, npy_uint64, u)                                          \
     static int NAME(const CTYPE *x, npy_intp n, npy_intp step, const values_spec *s)            \
     {                                                                                           \
         limit low = unsigned_limit(&s->low, s->low_set, s->strict_low, 1);                      \
         limit high = unsigned_limit(&s->high, s->high_set, s->strict_high, 0);                  \
         trim_unsigned_limits(&low, &high, HIGHEST);                                             \
+        if (limits_pair(&low, &high)) {                                                         \
+            return NAME##_between(x, n, step, &low, &high, 0);                                  \
+        }                                                                                       \
         for (npy_intp start = 0; start < n; start += BLOCK) {                                   \
             npy_intp end = start + BLOCK < n ? start + BLOCK : n;                               \
             int bad = 0;                                                                        \
@@ -345,8 +410,8 @@ static int check_half(const npy_uint16 *x, npy_intp n, npy_intp step, const valu
 }
 
 /* Whether every element of a run passes; `step` is in elements. */
-static int values_run(int typenum, const char *p, npy_intp n, npy_intp step,
-                      const values_spec *s)
+NPY_NOINLINE int values_run(int typenum, const char *p, npy_intp n, npy_intp step,
+                            const values_spec *s)
 {
     switch (typenum) {
         case NPY_BOOL: return check_uint8((const npy_uint8 *)p, n, step, s);
@@ -381,6 +446,112 @@ static int values_supported(int typenum)
 
 #define RELEASE_GIL_FROM 65536
 
+static npy_intp abs_stride(npy_intp stride)
+{
+    return stride < 0 ? -stride : stride;
+}
+
+/* The length from which the axis of the smallest stride makes a good inner loop. */
+#define LONG_RUN 16
+
+/* Put the axes of an array in order of stride, joining those that continue one another, with
+ * the one to loop over innermost first. The number of axes left, at least one. */
+static int memory_order(PyArrayObject *array, npy_intp *dims, npy_intp *strides)
+{
+    int n = 0;
+    for (int i = PyArray_NDIM(array) - 1; i >= 0; i--) {
+        npy_intp dim = PyArray_DIM(array, i), stride = PyArray_STRIDE(array, i);
+        int k = n++;
+        for (; k > 0 && abs_stride(strides[k - 1]) > abs_stride(stride); k--) {
+            dims[k] = dims[k - 1];
+            strides[k] = strides[k - 1];
+        }
+        dims[k] = dim;
+        strides[k] = stride;
+    }
+    int last = 0;
+    for (int i = 1; i < n; i++) {
+        if (strides[i] == strides[last] * dims[last]) {
+            dims[last] *= dims[i];
+        }
+        else {
+            last++;
+            dims[last] = dims[i];
+            strides[last] = strides[i];
+        }
+    }
+    int inner = 0;
+    for (int i = 1; i <= last && dims[inner] < LONG_RUN; i++) {
+        if (dims[i] > dims[inner]) {
+            inner = i;
+        }
+    }
+    npy_intp dim = dims[inner], stride = strides[inner];
+    dims[inner] = dims[0];
+    strides[inner] = strides[0];
+    dims[0] = dim;
+    strides[0] = stride;
+    return last + 1;
+}
+
+/* Whether every element of an array of any strides passes, each block of elements gathered
+ * into a buffer instead of the array copied whole. The items are 1, 2, 4 or 8 bytes wide. */
+NPY_NOINLINE int values_gathered(PyArrayObject *array, int typenum, const values_spec *s)
+{
+    npy_intp dims[MAXDIMS], strides[MAXDIMS], index[MAXDIMS] = {0};
+    int ndim = memory_order(array, dims, strides);
+    size_t size = (size_t)PyArray_ITEMSIZE(array);
+    npy_intp inner = dims[0], step = strides[0];
+    npy_uint64 block[BLOCK];
+    char *buffer = (char *)block;
+    npy_intp filled = 0;
+    const char *run = PyArray_BYTES(array);
+#define GATHER(CTYPE)                                                            \
+    for (npy_intp k = 0; k < take; k++, p += step) {                             \
+        memcpy(buffer + (size_t)(filled + k) * sizeof(CTYPE), p, sizeof(CTYPE)); \
+    }
+    for (;;) {
+        const char *p = run;
+        npy_intp left = inner;
+        while (left > 0) {
+            npy_intp take = left < BLOCK - filled ? left : BLOCK - filled;
+            if (step == (npy_intp)size) {
+                memcpy(buffer + (size_t)filled * size, p, (size_t)take * size);
+                p += take * step;
+            }
+            else switch (size) {
+                case 1: GATHER(npy_uint8) break;
+                case 2: GATHER(npy_uint16) break;
+                case 4: GATHER(npy_uint32) break;
+                default: GATHER(npy_uint64) break;
+            }
+            filled += take;
+            left -= take;
+            if (filled == BLOCK) {
+                if (values_run(typenum, buffer, filled, 1, s) != 1) {
+                    return 0;
+                }
+                filled = 0;
+            }
+        }
+        /* The next run, stepping through the other dimensions */
+        int j = 1;
+        for (; j < ndim; j++) {
+            run += strides[j];
+            if (++index[j] < dims[j]) {
+                break;
+            }
+            run -= strides[j] * dims[j];
+            index[j] = 0;
+        }
+        if (j >= ndim) {
+            break;
+        }
+    }
+#undef GATHER
+    return filled == 0 || values_run(typenum, buffer, filled, 1, s) == 1;
+}
+
 /* Whether every element of the array passes. 1, 0, or -1 to fall back. */
 static int values_ok(PyArrayObject *array, const values_spec *s)
 {
@@ -392,9 +563,12 @@ static int values_ok(PyArrayObject *array, const values_spec *s)
     if (n == 0) {
         return 1;
     }
-    PyArrayObject *walk = array;
-    PyObject *owned = NULL;
-    npy_intp itemsize = PyArray_ITEMSIZE(array), step = 1;
+    /* Integers are finite whole numbers, and unsigned ones are not negative */
+    if (!PyTypeNum_ISFLOAT(typenum) && !s->low_set && !s->high_set &&
+        !(s->nonnegative && PyTypeNum_ISSIGNED(typenum))) {
+        return 1;
+    }
+    npy_intp itemsize = PyArray_ITEMSIZE(array), step = 0;
     if (PyArray_IS_C_CONTIGUOUS(array) || PyArray_IS_F_CONTIGUOUS(array)) {
         step = 1;
     }
@@ -402,21 +576,17 @@ static int values_ok(PyArrayObject *array, const values_spec *s)
              PyArray_STRIDE(array, 0) > 0) {
         step = PyArray_STRIDE(array, 0) / itemsize;
     }
-    else {
-        owned = PyArray_NewCopy(array, NPY_KEEPORDER);
-        if (owned == NULL) {
-            PyErr_Clear();
-            return -1;
-        }
-        walk = (PyArrayObject *)owned;
-    }
-    const char *p = PyArray_BYTES(walk);
+    const char *p = PyArray_BYTES(array);
+    int whole = PyTypeNum_ISSIGNED(typenum) && itemsize == 8;
     PyThreadState *state = n >= RELEASE_GIL_FROM ? PyEval_SaveThread() : NULL;
-    int result = values_run(typenum, p, n, step, s);
+    /* Any layout but a contiguous or evenly strided one is gathered */
+    int result = step == 0               ? values_gathered(array, typenum, s)
+                 : typenum == NPY_DOUBLE ? check_double((const npy_double *)p, n, step, s)
+                 : whole                 ? check_int64((const npy_int64 *)p, n, step, s)
+                                         : values_run(typenum, p, n, step, s);
     if (state != NULL) {
         PyEval_RestoreThread(state);
     }
-    Py_XDECREF(owned);
     return result;
 }
 
@@ -812,12 +982,18 @@ static int unique_in_bitmap(const char *data, npy_intp n, int typenum, size_t it
     return unique;
 }
 
+/* Whether unique_ok decides for the array's dtype instead of falling back. */
+static int unique_supported(PyArrayObject *array)
+{
+    return values_supported(PyArray_TYPE(array)) && PyArray_ISNOTSWAPPED(array);
+}
+
 /* check_unique: whether no two elements are equal, NaN equal to NaN with `equal_nan`. 1, 0,
  * or -1 to fall back. */
 static int unique_ok(PyArrayObject *array, int equal_nan)
 {
     int typenum = PyArray_TYPE(array);
-    if (!values_supported(typenum) || !PyArray_ISNOTSWAPPED(array)) {
+    if (!unique_supported(array)) {
         return -1;
     }
     npy_intp n = PyArray_SIZE(array);
@@ -919,7 +1095,8 @@ static int read_sorted_spec(PyObject *spec, int *ascending, int *strict, PyObjec
 
 #define SMALL 16
 
-/* A float, NumPy float64 or int, or a flat tuple or list of them, read without an array. */
+/* A float, NumPy float64, int or NumPy default integer, or a flat tuple or list of them, read
+ * without an array. */
 typedef struct {
     npy_intp n;         /* how many elements */
     int ndim;           /* 0 for a number, 1 for a sequence */
@@ -931,6 +1108,8 @@ typedef struct {
 /* The type NumPy gives an array of Python ints and whether it is 32 bits wide, set once at
  * import. */
 static int default_int, default_int_is_narrow;
+/* The NumPy scalar type of that array. */
+static PyTypeObject *default_int_scalar;
 
 /* Ask NumPy for the type of an array of Python ints. */
 static int find_default_int(void)
@@ -943,11 +1122,14 @@ static int find_default_int(void)
     }
     default_int = PyArray_TYPE((PyArrayObject *)array);
     default_int_is_narrow = PyArray_ITEMSIZE((PyArrayObject *)array) == 4;
+    default_int_scalar = PyArray_DESCR((PyArrayObject *)array)->typeobj;
+    Py_INCREF((PyObject *)default_int_scalar);
     Py_DECREF(array);
     return 0;
 }
 
-/* Read one element. 0 for anything but a float, a NumPy float64 or an int that fits int64. */
+/* Read one element. 0 for anything but a float, a NumPy float64, an int that fits int64 or a
+ * NumPy integer of the default type. */
 static int read_small_item(PyObject *item, small *s, npy_intp k)
 {
     if (PyFloat_CheckExact(item) || Py_TYPE(item) == &PyDoubleArrType_Type) {
@@ -955,12 +1137,13 @@ static int read_small_item(PyObject *item, small *s, npy_intp k)
         s->integer = 0;
         return 1;
     }
-    if (!PyLong_CheckExact(item)) {
+    if (!PyLong_CheckExact(item) && Py_TYPE(item) != default_int_scalar) {
         return 0;
     }
     int overflow;
     long long value = PyLong_AsLongLongAndOverflow(item, &overflow);
-    if (overflow != 0) {
+    if (overflow != 0 || (value == -1 && PyErr_Occurred())) {
+        PyErr_Clear();
         return 0;
     }
     s->i[k] = value;
