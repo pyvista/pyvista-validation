@@ -3129,3 +3129,10 @@ def test_check_contains_reads_an_iterator_once():
     with pytest.raises(ValueError, match='truth value of an array'):
         check_contains(iterator, must_contain=np.array([1, 2]))
     assert list(iterator) == [2, 3]
+
+
+def test_duplicate_keyword_error_names_the_function():
+    match = r'pyvista_validation\.check\.check_sorted\(\) got multiple values'
+    with pytest.raises(TypeError, match=match):
+        validate_array(0, must_be_sorted={'name': 'x'})
+    assert validate_array.__qualname__ == 'validate_array'

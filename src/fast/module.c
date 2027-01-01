@@ -117,42 +117,51 @@ static PyObject *call(PyObject *callable, PyObject *const *args, Py_ssize_t narg
 
 /* What a builtin needs to know: its fast path and the Python function behind it. */
 typedef struct {
-    PyObject_HEAD
     PyObject *function;
     fastpath fast;
-} Context;
+} context;
 
-static PyTypeObject *ContextType;
-
-static void Context_dealloc(PyObject *self)
+static int context_traverse(PyObject *holder, visitproc visit, void *arg)
 {
-    Py_XDECREF(((Context *)self)->function);
-    PyTypeObject *type = Py_TYPE(self);
-    freefunc free_object = (freefunc)PyType_GetSlot(type, Py_tp_free);
-    free_object(self);
-    Py_DECREF(type);
+    context *state = (context *)PyModule_GetState(holder);
+    if (state != NULL) {
+        Py_VISIT(state->function);
+    }
+    return 0;
 }
 
-static PyType_Slot Context_slots[] = {
-    {Py_tp_dealloc, (void *)Context_dealloc},
-    {0, NULL},
-};
+static int context_clear(PyObject *holder)
+{
+    context *state = (context *)PyModule_GetState(holder);
+    if (state != NULL) {
+        Py_CLEAR(state->function);
+    }
+    return 0;
+}
 
-static PyType_Spec Context_spec = {
-    "pyvista_validation._fast.Context", sizeof(Context), 0, Py_TPFLAGS_DEFAULT, Context_slots,
+static void context_free(void *holder)
+{
+    context_clear((PyObject *)holder);
+}
+
+/* A module holds the context of one builtin, which names a builtin of a module as the
+ * Python function is named. */
+static struct PyModuleDef context_def = {
+    PyModuleDef_HEAD_INIT, "pyvista_validation._fast.context", NULL, sizeof(context), NULL, NULL,
+    context_traverse, context_clear, context_free,
 };
 
 /* Run the fast path, and the Python function when the fast path declines. */
 static PyObject *dispatch(PyObject *self, PyObject *const *args, Py_ssize_t nargs,
                           PyObject *kwnames)
 {
-    Context *context = (Context *)self;
-    PyObject *result = context->fast(args, nargs, kwnames);
+    context *state = (context *)PyModule_GetState(self);
+    PyObject *result = state->fast(args, nargs, kwnames);
     if (result != FALLBACK) {
         return result;
     }
     Py_DECREF(result);
-    return call(context->function, args, nargs, kwnames);
+    return call(state->function, args, nargs, kwnames);
 }
 
 typedef struct {
@@ -247,14 +256,14 @@ static PyObject *fast_wrap(PyObject *module, PyObject *const *args, Py_ssize_t n
     char *text = malloc(size);
     char *copied_name = duplicate(name);
     PyMethodDef *def = calloc(1, sizeof(PyMethodDef));
-    Context *context = (Context *)PyType_GenericAlloc(ContextType, 0);
-    if (text == NULL || copied_name == NULL || def == NULL || context == NULL) {
+    PyObject *holder = PyModule_Create(&context_def);
+    if (text == NULL || copied_name == NULL || def == NULL || holder == NULL) {
         Py_DECREF(doc);
-        Py_XDECREF((PyObject *)context);
+        Py_XDECREF(holder);
         free(text);
         free(copied_name);
         free(def);
-        return PyErr_NoMemory();
+        return PyErr_Occurred() ? NULL : PyErr_NoMemory();
     }
     snprintf(text, size, "%s%s\n--\n\n%s", name, signature, docstring);
     Py_DECREF(doc);
@@ -262,10 +271,11 @@ static PyObject *fast_wrap(PyObject *module, PyObject *const *args, Py_ssize_t n
     def->ml_meth = (PyCFunction)(void (*)(void))dispatch;
     def->ml_flags = METH_FASTCALL | METH_KEYWORDS;
     def->ml_doc = text;
-    context->function = Py_NewRef(function);
-    context->fast = fast;
-    PyObject *builtin = PyCFunction_NewEx(def, (PyObject *)context, args[3]);
-    Py_DECREF(context);
+    context *state = (context *)PyModule_GetState(holder);
+    state->function = Py_NewRef(function);
+    state->fast = fast;
+    PyObject *builtin = PyCFunction_NewEx(def, holder, args[3]);
+    Py_DECREF(holder);
     return builtin;
 }
 
@@ -307,8 +317,7 @@ PyMODINIT_FUNC PyInit__fast(void)
 {
     import_array();
     FALLBACK = PyObject_CallNoArgs((PyObject *)&PyBaseObject_Type);
-    ContextType = (PyTypeObject *)PyType_FromSpec(&Context_spec);
-    if (FALLBACK == NULL || ContextType == NULL) {
+    if (FALLBACK == NULL) {
         return NULL;
     }
     cache.numbers_Number = import_attribute("numbers", "Number");

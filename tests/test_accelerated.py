@@ -6,6 +6,7 @@ import importlib.util
 import inspect
 import math
 import numbers
+import pickle
 import random
 import sys
 from types import SimpleNamespace
@@ -1181,3 +1182,18 @@ def test_check_contains_consumes_an_iterator_alike(must_contain, make, pure):
         assert outcomes[0][:2] == outcomes[1][:2]
     else:
         compare(*outcomes)
+
+
+@pytest.mark.parametrize('name', ACCELERATED)
+def test_builtin_is_named_like_the_python_function(name):
+    builtin = getattr(pyvista_validation, name)
+    assert builtin.__qualname__ == _accelerate.reference[name].__qualname__
+    assert pickle.loads(pickle.dumps(builtin)) is builtin
+
+
+def test_duplicate_keyword_error_agrees(pure):
+    sorted_spec = {'name': 'x'}
+    assert_same(
+        pyvista_validation.validate_array, pure.validate_array, 0, must_be_sorted=sorted_spec
+    )
+    assert_same(pyvista_validation.validate_array, pure.validate_array, [1, 2], must_be_sorted=1)
