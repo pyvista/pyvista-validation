@@ -3037,8 +3037,7 @@ CHANGED_BY_THE_CAST = [
 def same_value_module(request, monkeypatch):
     from pyvista_validation import validate as module
 
-    for probe in ('_SAME_VALUE', '_REPORTS_OVERFLOW'):
-        monkeypatch.setattr(module, probe, request.param and getattr(module, probe))
+    monkeypatch.setattr(module, '_SAME_VALUE', request.param and module._SAME_VALUE)
     return module
 
 
@@ -3104,49 +3103,35 @@ def test_must_be_integer_with_an_integer_dtype_out(same_value_module):
         module.validate_array([300.0], dtype_out=np.int8, must_be_in_range=[5, 6], **kwargs)
 
 
-FLOAT32_MAX = '3.4028234663852886e+38'
-SECONDS = 'timedelta64[s]'
-NEW_YEAR = np.array(['2020-01-01'], dtype='datetime64[s]')
+ROUNDED_BY_FLOAT64 = [
+    (np.int64, [2**53 + 1, 1.0], [2**53 + 1, 1]),
+    (np.int64, (256, 1.0, 2**53 + 1), [256, 1, 2**53 + 1]),
+    (np.int64, [-(2**53) - 1, -0.0, np.float32(2.0)], [-(2**53) - 1, 0, 2]),
+    ('>u8', [[2**53 + 1], [2147483648], [2.0**63]], [[2**53 + 1], [2147483648], [2**63]]),
+    ('i8', [[3.0, True], [2**63 - 1, 7]], [[3, 1], [2**63 - 1, 7]]),
+    ('u8', (2**64 - 1, 4294967295, 1.0), [2**64 - 1, 4294967295, 1]),
+    (np.int64, [np.uint64(2**53 + 1), -1], [2**53 + 1, -1]),
+    (np.int64, [2**53, 1.0], [2**53, 1]),
+    (np.int64, [1, 2.0**60], [1, 2**60]),
+    (np.int64, [np.array(2**53 + 1), np.array(1.0)], [2**53 + 1, 1]),
+]
 
-REJECTED_BY_THE_CAST = [
-    (np.float32, [1e300], f'x values must all be less than or equal to {FLOAT32_MAX} to have'),
-    (np.float32, [1e300], 'to have dtype float32.'),
-    (np.float32, np.array([-1e300, 1e300]), f'greater than or equal to -{FLOAT32_MAX} to have'),
-    (np.float16, np.array([70000.0]), 'less than or equal to 65504.0 to have dtype float16.'),
-    (np.float16, np.array([-100000]), 'greater than or equal to -65504.0 to have dtype float16.'),
-    (np.float16, np.array([65520], dtype=np.uint16), 'less than or equal to 65504.0'),
-    (np.float16, np.array([1e10], dtype=np.float32), 'less than or equal to 65504.0'),
-    ('>f4', [np.inf, 1e300], f'less than or equal to {FLOAT32_MAX} to have dtype float32.'),
-    (np.float32, 2**200, f'less than or equal to {FLOAT32_MAX}'),
-    (np.float32, np.array([1e300], dtype='>f8'), f'less than or equal to {FLOAT32_MAX}'),
-    (np.float32, np.ma.masked_array([1.0, -1e300], mask=[True, False]), 'greater than or equal'),
-    (np.float32, np.append(np.zeros(40), 1e300), f'less than or equal to {FLOAT32_MAX}'),
-    (np.float32, np.array([1e300 + 0j]), f'less than or equal to {FLOAT32_MAX}'),
-    (np.int8, np.array([1 + 2j]), 'x values must all be real to have dtype int8.'),
-    (float, np.array([1 + 2j]), 'x values must all be real to have dtype float64.'),
-    (np.float32, [1, 1e-300j], 'x values must all be real to have dtype float32.'),
-    (np.int16, np.array([complex(1, np.nan)]), 'x values must all be real to have dtype int16.'),
-    (np.int8, np.array([300 + 0j]), 'less than or equal to 127 to have dtype int8.'),
-    (np.int8, np.array([1.5 + 0j], dtype=np.complex64), 'x values must all be integers to have'),
-    (np.int8, np.array([complex(np.nan, 0)]), 'x values must not be NaN to have dtype int8.'),
-    ('>i2', np.array([1.5 + 0j], dtype='>c16'), 'x values must all be integers to have'),
-    (np.int8, np.array([300], dtype=SECONDS), 'less than or equal to 127 to have dtype int8.'),
-    (np.uint8, np.array([-1], dtype=SECONDS), 'greater than or equal to 0 to have dtype uint8.'),
-    (np.int64, np.array(['NaT'], dtype=SECONDS), 'x values must not be NaT to have dtype int64.'),
-    ('>i2', np.array([70000], dtype='>m8[s]'), 'less than or equal to 32767 to have dtype int16.'),
-    (np.int8, np.ma.masked_array([300], dtype=SECONDS), 'less than or equal to 127'),
-    (np.int8, NEW_YEAR, 'less than or equal to 127 to have dtype int8.'),
-    (np.float16, NEW_YEAR, 'less than or equal to 65504.0 to have dtype float16.'),
-    (np.float16, np.array([1, -100000], dtype=SECONDS), 'greater than or equal to -65504.0 to'),
-    (np.int64, np.array(['NaT'], dtype='datetime64[s]'), 'x values must not be NaT to have'),
-    (float, np.array(['NaT'], dtype=SECONDS), 'x values must not be NaT to have dtype float64.'),
-    (np.float16, np.array([1, 'NaT'], dtype=SECONDS), 'x values must not be NaT to have dtype'),
-    (np.longdouble, np.array(['NaT'], dtype='datetime64[s]'), 'x values must not be NaT to have'),
-    ('>f4', np.array(['NaT'], dtype='>M8[s]'), 'x values must not be NaT to have dtype float32.'),
-    ('>i2', [np.nan], 'x values must not be NaN to have dtype int16.'),
-    ('>i2', [np.inf], 'less than or equal to 32767 to have dtype int16.'),
-    ('>i2', np.array([-1e10]), 'greater than or equal to -32768 to have dtype int16.'),
-    ('>u8', np.array([np.nan], dtype=np.float32), 'x values must not be NaN to have'),
+
+@pytest.mark.parametrize(('dtype_out', 'values', 'expected'), ROUNDED_BY_FLOAT64)
+def test_integer_dtype_out_keeps_integers_float64_rounds(
+    dtype_out, values, expected, same_value_module
+):
+    out = same_value_module.validate_array(values, dtype_out=dtype_out)
+    assert out.dtype == np.dtype(dtype_out)
+    assert out.tolist() == expected
+    listed = same_value_module.validate_array(values, dtype_out=dtype_out, to_list=True)
+    assert listed == expected
+    assert all(type(item) is int for item in np.array(listed, dtype=object).flat)
+    tupled = same_value_module.validate_array(values, dtype_out=dtype_out, to_tuple=True)
+    assert np.array(tupled, dtype=object).tolist() == expected
+
+
+REJECTED_BESIDE_ROUNDED_INTEGERS = [
     ('i8', [2**63 - 1, 1.5], 'x values must all be integers to have dtype int64.'),
     ('i8', [2**63, 1.0], 'less than or equal to 9223372036854775807 to have dtype int64.'),
     ('i8', [[2**53 + 1], [-1e30]], 'greater than or equal to -9223372036854775808 to have'),
@@ -3157,125 +3142,18 @@ REJECTED_BY_THE_CAST = [
 ]
 
 
-@pytest.mark.parametrize(('dtype_out', 'values', 'message'), REJECTED_BY_THE_CAST)
+@pytest.mark.parametrize(('dtype_out', 'values', 'message'), REJECTED_BESIDE_ROUNDED_INTEGERS)
 @pytest.mark.parametrize('output', [{}, {'to_list': True}, {'to_tuple': True}])
-def test_dtype_out_rejects_values_it_cannot_hold(
+def test_integer_dtype_out_rejects_values_beside_integers_float64_rounds(
     dtype_out, values, message, output, same_value_module
 ):
     with pytest.raises(ValueError, match=re.escape(message)):
         same_value_module.validate_array(
-            values,
-            dtype_out=dtype_out,
-            must_be_finite=False,
-            must_be_real=False,
-            name='x',
-            **output,
+            values, dtype_out=dtype_out, must_be_finite=False, name='x', **output
         )
 
 
-ACCEPTED_BY_THE_CAST = [
-    (np.float32, [np.inf, -np.inf, 1.0], [np.inf, -np.inf, 1.0]),
-    (np.float32, np.array([np.inf, 3.0], dtype='>f8'), [np.inf, 3.0]),
-    (np.float32, [1e-320, 2.0**24 + 1], [0.0, 2.0**24]),
-    (np.float32, np.array([2**64 - 1], dtype=np.uint64), [2.0**64]),
-    (np.float32, np.append(np.zeros(40), 1e30), [0.0] * 40 + [1.0000000150474662e30]),
-    (np.float16, np.array([65519, -65519]), [65504.0, -65504.0]),
-    (np.float16, np.array([32767, -32768], dtype=np.int16), [32768.0, -32768.0]),
-    ('>f2', np.array([300.0], dtype=np.float32), [300.0]),
-    (float, np.array([2**53 + 1]), [2.0**53]),
-    (np.float64, [2**63 + 1, -1], [2.0**63, -1.0]),
-    (np.float32, np.array([]), []),
-    (float, np.array([1.5 + 0j]), [1.5]),
-    (np.float32, np.array([2 + 0j, np.inf], dtype=np.complex64), [2.0, np.inf]),
-    (np.float16, np.array([2 + 0j], dtype='>c8'), [2.0]),
-    (np.int8, np.array([3 + 0j, -0.0]), [3, 0]),
-    (np.uint64, np.array([2.0**63 + 0j]), [2**63]),
-    (np.complex64, np.array([1 + 2j]), [1 + 2j]),
-    (np.int8, np.array([100, -128], dtype=SECONDS), [100, -128]),
-    ('>i2', np.array([100], dtype='>m8[s]'), [100]),
-    (np.int64, np.array([2**62], dtype=SECONDS), [2**62]),
-    (np.int64, NEW_YEAR, [1577836800]),
-    (np.uint32, NEW_YEAR.astype('>M8[s]'), [1577836800]),
-    (np.int8, np.array([], dtype=SECONDS), []),
-    (np.int8, np.array([True, False]), [1, 0]),
-    ('>i2', [5.0, -3.0], [5, -3]),
-    (np.int64, [2**53 + 1, 1.0], [2**53 + 1, 1]),
-    (np.int64, (256, 1.0, 2**53 + 1), [256, 1, 2**53 + 1]),
-    (np.int64, [-(2**53) - 1, -0.0, np.float32(2.0)], [-(2**53) - 1, 0, 2]),
-    ('>u8', [[2**53 + 1], [2147483648], [2.0**63]], [[2**53 + 1], [2147483648], [2**63]]),
-    ('i8', [[3.0, True], [2**63 - 1, 7]], [[3, 1], [2**63 - 1, 7]]),
-    ('u8', (2**64 - 1, 4294967295, 1.0), [2**64 - 1, 4294967295, 1]),
-    (np.int64, [np.uint64(2**53 + 1), -1], [2**53 + 1, -1]),
-    (np.int64, [2**53, 1.0], [2**53, 1]),
-    (np.int64, [np.array(2**53 + 1), np.array(1.0)], [2**53 + 1, 1]),
-    (float, np.array([90], dtype=SECONDS), [90.0]),
-    (np.float16, np.array([65504], dtype='>m8[s]'), [65504.0]),
-    (np.float32, NEW_YEAR, [1577836800.0]),
-    (np.float32, np.append(np.zeros(40), np.inf), [0.0] * 40 + [np.inf]),
-]
-
-
-@pytest.mark.parametrize(('dtype_out', 'values', 'expected'), ACCEPTED_BY_THE_CAST)
-def test_dtype_out_keeps_values_it_can_hold(dtype_out, values, expected, same_value_module):
-    kwargs = {'dtype_out': dtype_out, 'must_be_finite': False, 'must_be_real': False}
-    out = same_value_module.validate_array(values, **kwargs)
-    assert out.dtype == np.dtype(dtype_out)
-    assert out.dtype.byteorder == np.dtype(dtype_out).byteorder
-    assert out.tolist() == expected
-    listed = same_value_module.validate_array(values, to_list=True, **kwargs)
-    assert listed == expected
-    tupled = same_value_module.validate_array(values, to_tuple=True, **kwargs)
-    assert np.array(tupled, dtype=object).tolist() == np.array(expected, dtype=object).tolist()
-    if out.dtype.kind in 'iu':
-        assert all(type(item) is int for item in np.array(listed, dtype=object).flat)
-
-
-def test_float_dtype_out_keeps_nan_and_masked_values(same_value_module):
-    out = same_value_module.validate_array(
-        [np.nan, 1.0], dtype_out=np.float32, must_be_finite=False
-    )
-    assert out.dtype == np.float32
-    assert np.isnan(out[0])
-    assert out[1] == 1.0
-    masked = np.ma.masked_array([1e300, 1.0], mask=[True, False])
-    out = same_value_module.validate_array(masked, dtype_out=np.float32)
-    assert out.mask.tolist() == [True, False]
-    assert out[1] == 1.0
-    masked = np.ma.masked_array([1 + 2j, 3.0], mask=[True, False])
-    out = same_value_module.validate_array(masked, dtype_out=np.int8, must_be_real=False)
-    assert out.mask.tolist() == [True, False]
-    assert out[1] == 3
-
-
-def test_float_dtype_out_in_the_wrappers(same_value_module):
-    module = same_value_module
-    match = re.escape(f'x values must all be less than or equal to {FLOAT32_MAX} to have')
-    with pytest.raises(ValueError, match=match):
-        module.validate_number(1e300, dtype_out=np.float32, name='x')
-    match = 'x values must all be less than or equal to 65504.0 to have dtype float16.'
-    with pytest.raises(ValueError, match=match):
-        module.validate_number(100000, dtype_out=np.float16, name='x')
-    with pytest.raises(ValueError, match=match):
-        module.validate_array3([1.0, 2.0, 1e5], dtype_out=np.float16, name='x')
-    assert module.validate_number(100, dtype_out=np.float16) == 100.0
-
-
-@pytest.mark.parametrize(
-    ('dtype_out', 'values'),
-    [
-        (np.int64, np.array([1, 2], dtype=SECONDS)),
-        (float, np.array([1 + 0j, 2])),
-        (np.float32, np.array([1 + 0j, 2], dtype=np.complex64)),
-    ],
-)
-def test_dtype_out_of_another_kind_does_not_share_memory(dtype_out, values):
-    out = validate_array(values, dtype_out=dtype_out, must_be_real=False)
-    assert out.tolist() == [1, 2]
-    assert out.flags.c_contiguous
-    assert not np.shares_memory(out, values)
-
-
-def test_integers_float64_rounds_stay_exact_next_to_floats(same_value_module):
+def test_integers_float64_rounds_stay_exact_in_the_wrappers(same_value_module):
     module = same_value_module
     exact = module.validate_arrayN_unsigned([2**53 + 1, 1.0], dtype_out=np.int64)
     assert exact.tolist() == [2**53 + 1, 1]
@@ -3285,35 +3163,22 @@ def test_integers_float64_rounds_stay_exact_next_to_floats(same_value_module):
     assert reshaped.tolist() == [[2**53 + 1], [1]]
     listed = module.validate_array([np.uint64(2**53 + 1), -1], dtype_out=int, to_list=True)
     assert listed == [2**53 + 1, -1]
-    with pytest.raises(ValueError, match='less than or equal to 9223372036854775807'):
-        module.validate_array([2**63, 1.0], dtype_out=np.int64, to_list=True)
     assert module.validate_array([2**53 + 1, 1.0], to_list=True) == [2.0**53, 1.0]
-
-
-def test_dtype_out_that_is_no_dtype_for_complex_values():
-    with pytest.raises(TypeError, match="Cannot interpret 'True' as a data type"):
-        validate_array(np.array([1 + 2j]), dtype_out=True, must_be_real=False)
 
 
 def test_dtype_out_that_equals_another_object_is_not_taken_for_it():
     with pytest.raises(TypeError, match="Cannot interpret 'True' as a data type"):
         validate_array([1.5], dtype_out=True)
-    with pytest.raises(
-        ValueError, match=re.escape('less than or equal to 127 to have dtype int8.')
-    ):
+    match = re.escape('less than or equal to 127 to have dtype int8.')
+    with pytest.raises(ValueError, match=match):
         validate_array([1.5, 300], dtype_out=np.int8(1))
-    with pytest.raises(
-        ValueError, match=re.escape('greater than or equal to 0 to have dtype uint8.')
-    ):
+    match = re.escape('greater than or equal to 0 to have dtype uint8.')
+    with pytest.raises(ValueError, match=match):
         validate_array([-1, 300.7], dtype_out=np.uint8(1))
     assert validate_array([1.0, 2.0], dtype_out=np.int8(1)).dtype == np.int8
-    with pytest.raises(TypeError, match=re.escape("Cannot interpret '1.0' as a data type")):
-        validate_array([1e300], dtype_out=1.0)
-    with pytest.raises(ValueError, match=re.escape('less than or equal to 65504.0')):
-        validate_array([1e300], dtype_out=np.float16(1))
 
 
-def test_dtype_out_float_rounds_values_within_its_range():
+def test_dtype_out_float_is_not_range_checked():
     assert validate_array([2**62 + 1], dtype_out=float).tolist() == [float(2**62)]
     assert validate_array(np.array([300]), dtype_out=np.float16).tolist() == [300.0]
 

@@ -179,106 +179,19 @@ static int may_hold_huge_integers(PyObject *input, PyArrayObject *array)
     return values_ok(array, &spec) != 1;
 }
 
-/* x[k * step] as float32 in y[k]. */
-static void narrow_run(const double *x, float *y, npy_intp n, npy_intp step)
-{
-    if (step == 1) {
-        for (npy_intp k = 0; k < n; k++) {
-            y[k] = (float)x[k];
-        }
-        return;
-    }
-    for (npy_intp k = 0; k < n; k++) {
-        y[k] = (float)x[k * step];
-    }
-}
-
-/* Called through a volatile pointer, which no compiler moves past the floating-point flags. */
-static void (*volatile narrow)(const double *, float *, npy_intp, npy_intp) = narrow_run;
-
-/* A plain native float64 array, contiguous or of one dimension, cast to native float32: a new
- * reference, or NULL with no error set for any other cast and when a value overflows or
- * underflows. */
-static PyObject *narrowed(PyArrayObject *array, const out_dtype *dtype)
-{
-#if defined(FE_OVERFLOW) && defined(FE_UNDERFLOW) && defined(FE_INVALID)
-    npy_intp n = PyArray_SIZE(array), step = 1;
-    if (dtype->typenum != NPY_FLOAT || !dtype->native || n == 0 ||
-        !PyArray_CheckExact(array) || PyArray_TYPE(array) != NPY_DOUBLE ||
-        !PyArray_ISNOTSWAPPED(array) || !PyArray_ISALIGNED(array)) {
-        return NULL;
-    }
-    if (!(PyArray_IS_C_CONTIGUOUS(array) || PyArray_IS_F_CONTIGUOUS(array))) {
-        npy_intp stride = PyArray_NDIM(array) == 1 ? PyArray_STRIDE(array, 0) : 0;
-        if (stride <= 0 || stride % (npy_intp)sizeof(double) != 0) {
-            return NULL;
-        }
-        step = stride / (npy_intp)sizeof(double);
-    }
-    Py_INCREF((PyObject *)dtype->descr);
-    PyObject *out = PyArray_NewLikeArray(array, NPY_KEEPORDER, dtype->descr, 0);
-    if (out == NULL) {
-        PyErr_Clear(); /* GCOV_EXCL_LINE */
-        return NULL; /* GCOV_EXCL_LINE */
-    }
-    const double *x = (const double *)PyArray_DATA(array);
-    float *y = (float *)PyArray_DATA((PyArrayObject *)out);
-    PyThreadState *state = n >= RELEASE_GIL_FROM ? PyEval_SaveThread() : NULL;
-    /* Left cleared, as a NumPy cast leaves them */
-    feclearexcept(FE_ALL_EXCEPT);
-    narrow(x, y, n, step);
-    /* Reading the output orders the casts before the flags, as NumPy does */
-    (void)*(const volatile float *)y;
-    int bad = fetestexcept(FE_OVERFLOW | FE_UNDERFLOW | FE_INVALID);
-    feclearexcept(FE_ALL_EXCEPT);
-    if (state != NULL) {
-        PyEval_RestoreThread(state);
-    }
-    if (bad) {
-        Py_CLEAR(out);
-    }
-    return out;
-#else
-    (void)array;
-    (void)dtype;
-    return NULL;
-#endif
-}
-
 /* Whether every element of `array`, made from `input`, leaves through a cast to `dtype` as
- * NumPy casts it: 1, or 0 when an integer or float `dtype` cannot hold an element, the input
- * may hold integers that only Python keeps exact, or the check is left to Python. */
-static int cast_ok(PyObject *input, PyArrayObject *array, const out_dtype *dtype)
+ * NumPy casts it: 1, or 0 when an integer `dtype` cannot hold an element, the input may hold
+ * integers that only Python keeps exact, or the check is left to Python. */
+static int integer_cast_ok(PyObject *input, PyArrayObject *array, const out_dtype *dtype)
 {
-    int from = PyArray_TYPE(array), to = dtype->typenum, bits = dtype->bits;
-    if (PyTypeNum_ISCOMPLEX(from) || PyTypeNum_ISDATETIME(from) || from == NPY_LONGDOUBLE) {
-        return 0;
-    }
-    if (!(PyTypeNum_ISINTEGER(from) || PyTypeNum_ISFLOAT(from)) || PyArray_SIZE(array) == 0) {
-        return 1;
-    }
-    values_spec spec = {0, 0, 0, 1, 1};
-    if (to == NPY_HALF || to == NPY_FLOAT) {
-        /* Only a wider float or an integer beyond the largest float16 can overflow */
-        int from_bits = 8 * (int)PyArray_ITEMSIZE(array);
-        if (PyTypeNum_ISFLOAT(from) ? from_bits <= bits
-                                    : to == NPY_FLOAT || from_bits < 16 ||
-                                          (from_bits == 16 && PyTypeNum_ISSIGNED(from))) {
-            return 1;
-        }
-        /* Python casts and checks a large array with gaps in one pass */
-        if (PyArray_SIZE(array) > BLOCK && !PyArray_ISONESEGMENT(array)) {
-            return 0;
-        }
-        spec.low.kind = spec.high.kind = BOUND_DOUBLE;
-        spec.high.d = to == NPY_HALF ? 65504.0 : (double)FLT_MAX;
-        spec.low.d = -spec.high.d;
-        return values_ok(array, &spec) == 1;
-    }
-    if (!PyTypeNum_ISINTEGER(to) || PyArray_CanCastSafely(from, to)) {
+    int to = dtype->typenum, from = PyArray_TYPE(array);
+    int bits = dtype->bits;
+    if (!PyTypeNum_ISINTEGER(to) || !(PyTypeNum_ISINTEGER(from) || PyTypeNum_ISFLOAT(from)) ||
+        PyArray_SIZE(array) == 0 || PyArray_CanCastSafely(from, to)) {
         return 1;
     }
     int is_unsigned = PyTypeNum_ISUNSIGNED(to);
+    values_spec spec = {0, 0, 0, 1, 1};
     if (PyTypeNum_ISFLOAT(from)) {
         /* A float must be a whole number strictly inside the integers one step outside */
         spec.integer = 1;
@@ -314,7 +227,7 @@ static int cast_ok(PyObject *input, PyArrayObject *array, const out_dtype *dtype
 
 /* astype of a few int64 elements to float64, or of float64 ones to a 64-bit integer, in at
  * most one dimension: a new reference, or NULL with no error set for any other cast. The C
- * cast of a float is exact only for the whole numbers in range that cast_ok passes. */
+ * cast of a float is exact only for the whole numbers in range that integer_cast_ok passes. */
 static PyObject *small_cast(PyArrayObject *array, const out_dtype *dtype)
 {
     int from = PyArray_TYPE(array), to = dtype->typenum, ndim = PyArray_NDIM(array);
@@ -349,15 +262,11 @@ static PyObject *small_cast(PyArrayObject *array, const out_dtype *dtype)
 /* The array as dtype_out: a new reference, or FALLBACK when a value would change. */
 static PyObject *cast_out(PyObject *input, PyArrayObject *array, const out_dtype *dtype)
 {
-    PyObject *cast = narrowed(array, dtype);
-    if (cast != NULL) {
-        return cast;
-    }
-    if (!cast_ok(input, array, dtype)) {
+    if (!integer_cast_ok(input, array, dtype)) {
         RETURN_FALLBACK;
     }
-    /* cast_ok has passed, which the cast of floats in small_cast relies on */
-    cast = small_cast(array, dtype);
+    /* integer_cast_ok has passed, which the cast of floats in small_cast relies on */
+    PyObject *cast = small_cast(array, dtype);
     return cast != NULL ? cast : cast_to(array, dtype);
 }
 
