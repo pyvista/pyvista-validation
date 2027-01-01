@@ -3252,6 +3252,24 @@ def test_dtype_out_follows_the_casting_rules_of_numpy(source, dtype_out, same_va
             np.testing.assert_array_equal(out, expected, strict=True)
 
 
+def test_dtype_out_that_equals_another_object_is_not_taken_for_it():
+    with pytest.raises(TypeError, match="Cannot interpret 'True' as a data type"):
+        validate_array([1.5], dtype_out=True)
+    match = re.escape('less than or equal to 127 to have dtype int8.')
+    with pytest.raises(ValueError, match=match):
+        validate_array([1.5, 300], dtype_out=np.int8(1))
+    match = re.escape('greater than or equal to 0 to have dtype uint8.')
+    with pytest.raises(ValueError, match=match):
+        validate_array([-1, 300.7], dtype_out=np.uint8(1))
+    assert validate_array([1.0, 2.0], dtype_out=np.int8(1)).dtype == np.int8
+
+
+@pytest.mark.skipif(np.__version__ < '2', reason='needs StringDType')
+def test_dtype_out_that_has_no_hash():
+    dtype = np.dtypes.StringDType(na_object=[])
+    assert validate_array([1, 2], dtype_out=dtype).tolist() == ['1', '2']
+
+
 def test_dtype_out_float_is_not_range_checked():
     assert validate_array([2**62 + 1], dtype_out=float).tolist() == [float(2**62)]
     assert validate_array(np.array([300]), dtype_out=np.float16).tolist() == [300.0]
