@@ -296,6 +296,9 @@ static PyObject *fast_check_length(PyObject *const *args, Py_ssize_t nargs, PyOb
     }
     else if (PyArray_Check(sized)) {
         PyArrayObject *array = (PyArrayObject *)sized;
+        if (is_masked(sized)) {
+            RETURN_FALLBACK;
+        }
         if (PyArray_NDIM(array) == 0) {
             if (!allow_scalar) {
                 RETURN_FALLBACK;
@@ -547,6 +550,10 @@ static PyObject *fast_check_contains(PyObject *const *args, Py_ssize_t nargs, Py
 {
     PyObject *a[3];
     if (bind(&CONTAINS_PARAMS, args, nargs, kwnames, a) < 0 || a[0] == NULL || a[1] == NULL) {
+        RETURN_FALLBACK;
+    }
+    /* An iterator would be consumed here and then again by Python; leave those to it */
+    if (PyIter_Check(a[0])) {
         RETURN_FALLBACK;
     }
     int found = PySequence_Contains(a[0], a[1]);

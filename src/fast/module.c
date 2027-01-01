@@ -316,8 +316,9 @@ PyMODINIT_FUNC PyInit__fast(void)
     cache.abc_Iterable = import_attribute("collections.abc", "Iterable");
     cache.np_broadcast_to = import_attribute("numpy", "broadcast_to");
     cache.np_generic = import_attribute("numpy", "generic");
+    cache.ma_MaskedArray = import_attribute("numpy.ma", "MaskedArray");
     if (cache.numbers_Number == NULL || cache.abc_Sequence == NULL || cache.abc_Iterable == NULL ||
-        cache.np_broadcast_to == NULL || cache.np_generic == NULL) {
+        cache.np_broadcast_to == NULL || cache.np_generic == NULL || cache.ma_MaskedArray == NULL) {
         return NULL;
     }
     if (build_specs() < 0 || find_default_int() < 0) {

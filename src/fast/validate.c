@@ -1141,6 +1141,12 @@ static PyObject *fast_validate_axes(PyObject *const *args, Py_ssize_t nargs, PyO
         RETURN_FALLBACK;
     }
 
+    /* A subclass of ndarray keeps its type and its own arithmetic in Python */
+    for (Py_ssize_t i = 0; i < nargs; i++) {
+        if (!(PyArray_CheckExact(args[i]) || PyList_Check(args[i]) || PyTuple_Check(args[i]))) {
+            RETURN_FALLBACK;
+        }
+    }
     PyObject *axes_array;
     if (nargs == 1) {
         axes_array = shaped_array(args[0], THREE_BY_THREE, 0);
@@ -1237,7 +1243,12 @@ static PyObject *fast_validate_axes(PyObject *const *args, Py_ssize_t nargs, PyO
     if (!normalize) {
         return axes_array;
     }
+    /* NumPy lays the normalized array out as its input, which only Python reproduces */
+    int c_ordered = PyArray_IS_C_CONTIGUOUS((PyArrayObject *)axes_array);
     Py_DECREF(axes_array);
+    if (!c_ordered) {
+        RETURN_FALLBACK;
+    }
     return matrix_3x3(n);
 }
 
