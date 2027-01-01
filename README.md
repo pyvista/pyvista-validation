@@ -33,8 +33,8 @@ pip install pyvista-validation[all]    # both
 
 Neither is imported unless you actually pass one of their objects in.
 
-The wheels, for Linux on x86-64, macOS on Apple silicon and 64-bit Windows, carry a C extension
-that runs the checks. The package works the same without it, from the source distribution on any
+The wheels, for Linux on x86-64 and ARM64, macOS on Apple silicon and 64-bit Windows, carry a C
+extension that runs the checks. The package works the same without it, from the source distribution on any
 other platform or with `PYVISTA_VALIDATION_ACCELERATE=false` in the environment.
 
 ## Two families of function
