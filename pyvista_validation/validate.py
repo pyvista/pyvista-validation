@@ -1298,14 +1298,15 @@ def validate_transform4x4(
     except TypeError:
         # Not array-like; only now touch the lazy VTK and SciPy imports
         if isinstance(transform, _lazy_import.vtkMatrix4x4):
-            return _array_from_vtkmatrix(transform, shape=(4, 4))
+            return _validate_vtkmatrix(transform, (4, 4), must_be_finite, name)
         if isinstance(transform, _lazy_import.vtkTransform):
-            return _array_from_vtkmatrix(transform.GetMatrix(), shape=(4, 4))
-        try:
-            # Array-likes returned above; what is not a VTK or SciPy object raises TypeError
+            return _validate_vtkmatrix(transform.GetMatrix(), (4, 4), must_be_finite, name)
+        # SciPy is only imported for what is not a VTK matrix
+        is_vtkmatrix3x3 = isinstance(transform, _lazy_import.vtkMatrix3x3)
+        if is_vtkmatrix3x3 or isinstance(transform, _lazy_import.Rotation):
             other = cast('_lazy_import.vtkMatrix3x3 | _lazy_import.Rotation[tuple[()]]', transform)
             arr = validate_transform3x3(other, must_be_finite=must_be_finite, name=name)
-        except TypeError:
+        else:
             msg = (
                 'Input transform must be one of:\n'
                 '\tvtkMatrix4x4\n'
@@ -1391,7 +1392,7 @@ def validate_transform3x3(
     except TypeError:
         # Not array-like; only now touch the lazy VTK and SciPy imports
         if isinstance(transform, _lazy_import.vtkMatrix3x3):
-            return _array_from_vtkmatrix(transform, shape=(3, 3))
+            return _validate_vtkmatrix(transform, (3, 3), must_be_finite, name)
         if isinstance(transform, _lazy_import.Rotation):
             return validate_transform3x3(
                 transform.as_matrix(), must_be_finite=must_be_finite, name=name
@@ -1405,6 +1406,19 @@ def validate_transform3x3(
         f'Got {reprlib.repr(transform)} with type {type(transform)} instead.'
     )
     raise TypeError(error_message)
+
+
+def _validate_vtkmatrix(
+    matrix: _lazy_import.vtkMatrix3x3 | _lazy_import.vtkMatrix4x4,
+    shape: tuple[Literal[3], Literal[3]] | tuple[Literal[4], Literal[4]],
+    must_be_finite: bool,
+    name: str,
+) -> npt.NDArray[np.float64]:
+    """Convert a vtk matrix to an array, checking for finite values if required."""
+    array = _array_from_vtkmatrix(matrix, shape)
+    if must_be_finite:
+        check_finite(array, name=name)
+    return array
 
 
 def _array_from_vtkmatrix(

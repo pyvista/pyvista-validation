@@ -2196,6 +2196,59 @@ def test_validate_transform4x4_returns_float64_for_a_4x4_integer_array(dtype):
     assert validate_transform4x4(matrix.tolist()).dtype == np.float64
 
 
+def non_finite_transforms():
+    """Return (maker, functions) pairs of VTK and SciPy objects holding a non-finite value."""
+
+    def matrix3x3():
+        """Return a vtkMatrix3x3 holding NaN."""
+        matrix = vtkMatrix3x3()
+        matrix.SetElement(0, 1, np.nan)
+        return matrix
+
+    def matrix4x4():
+        """Return a vtkMatrix4x4 holding infinity."""
+        matrix = vtkMatrix4x4()
+        matrix.SetElement(1, 1, np.inf)
+        return matrix
+
+    def transform():
+        """Return a vtkTransform scaled by infinity."""
+        transform = vtkTransform()
+        transform.Scale(np.inf, 1, 1)
+        return transform
+
+    def rotation():
+        """Return a SciPy Rotation whose matrix is NaN."""
+        return Rotation.from_rotvec([np.inf, 0, 0])
+
+    both = (validate_transform3x3, validate_transform4x4)
+    return [
+        pytest.param(matrix3x3, both, marks=needs_vtk, id='vtkMatrix3x3'),
+        pytest.param(matrix4x4, both[1:], marks=needs_vtk, id='vtkMatrix4x4'),
+        pytest.param(transform, both[1:], marks=needs_vtk, id='vtkTransform'),
+        pytest.param(rotation, both, marks=needs_scipy, id='Rotation'),
+    ]
+
+
+@pytest.mark.parametrize(('make', 'functions'), non_finite_transforms())
+def test_validate_transform_checks_finite_values_of_objects(make, functions):
+    for function in functions:
+        with pytest.raises(ValueError, match=re.escape('Transform must have finite values.')):
+            function(make())
+        with pytest.raises(ValueError, match=re.escape('_input must have finite values.')):
+            function(make(), must_be_finite=True, name='_input')
+        result = function(make(), must_be_finite=False)
+        assert not np.isfinite(result).all()
+
+
+@needs_vtk
+def test_validate_rotation_rejects_a_non_finite_vtk_matrix():
+    matrix = vtkMatrix3x3()
+    matrix.SetElement(0, 1, np.nan)
+    with pytest.raises(ValueError, match=re.escape('Rotation must have finite values.')):
+        validate_rotation(matrix)
+
+
 def test_validate_transform4x4_rejects_non_finite_values():
     with pytest.raises(ValueError, match=re.escape('Transform must have finite values.')):
         validate_transform4x4(np.full((4, 4), np.nan))

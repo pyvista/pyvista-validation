@@ -554,6 +554,37 @@ def test_transforms_agree(transform, pure):
             )  # fmt: skip
 
 
+def non_finite_transform_inputs():
+    """Return VTK and SciPy objects that hold a non-finite value."""
+    inputs = []
+    if HAS_VTK:
+        for bad in (np.nan, np.inf, -np.inf):
+            matrix3x3 = vtkMatrix3x3()
+            matrix3x3.SetElement(0, 1, bad)
+            matrix4x4 = vtkMatrix4x4()
+            matrix4x4.SetElement(1, 1, bad)
+            transform = vtkTransform()
+            transform.Scale(bad, 1, 1)
+            inputs += [matrix3x3, matrix4x4, transform]
+    if HAS_SCIPY:
+        inputs.append(Rotation.from_rotvec([np.inf, 0, 0]))
+    return inputs
+
+
+@pytest.mark.parametrize(
+    'transform', non_finite_transform_inputs(), ids=lambda x: type(x).__name__
+)
+def test_non_finite_transform_objects_agree(transform, pure):
+    # The first object of each type goes to Python, which resolves the lazy class
+    pyvista_validation.validate_transform4x4(transform, must_be_finite=False)
+    for options in ({}, {'must_be_finite': False}, {'must_be_finite': True, 'name': 'T'}):
+        for name in ('validate_transform4x4', 'validate_transform3x3'):
+            assert_same(
+                getattr(pyvista_validation, name), getattr(pure, name), transform, **options
+            )
+    assert_same(pyvista_validation.validate_rotation, pure.validate_rotation, transform)
+
+
 def axes_inputs():
     """Return argument tuples for validate_axes, valid and not."""
     eye = np.eye(3)

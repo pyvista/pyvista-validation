@@ -853,8 +853,9 @@ static int array_like(PyObject *obj)
            PyLong_Check(obj) || PyArray_IsScalar(obj, Generic);
 }
 
-/* A VTK matrix as a float64 array, read in one call through GetData(). NULL to fall back. */
-static PyObject *vtk_matrix(PyObject *matrix, int size)
+/* A VTK matrix as a float64 array, read in one call through GetData(). NULL to fall back,
+ * which a non-finite element is when the values must be finite. */
+static PyObject *vtk_matrix(PyObject *matrix, int size, int must_be_finite)
 {
     PyObject *data = PyObject_CallMethod(matrix, "GetData", NULL);
     if (data == NULL) {
@@ -872,11 +873,13 @@ static PyObject *vtk_matrix(PyObject *matrix, int size)
         return NULL;
     }
     double *values = (double *)PyArray_DATA((PyArrayObject *)array);
+    int finite = 1;
     for (int i = 0; i < size * size; i++) {
         values[i] = PyFloat_AsDouble(PyTuple_GetItem(data, i));
+        finite &= isfinite(values[i]) != 0;
     }
     Py_DECREF(data);
-    if (PyErr_Occurred()) {
+    if (PyErr_Occurred() || (must_be_finite && !finite)) {
         PyErr_Clear();
         Py_DECREF(array);
         return NULL;
@@ -901,7 +904,7 @@ static PyObject *transform3x3(PyObject *transform, int must_be_finite)
         return shaped_array(transform, THREE_BY_THREE, must_be_finite);
     }
     if (is_lazy_instance(transform, "vtkMatrix3x3")) {
-        PyObject *array = vtk_matrix(transform, 3);
+        PyObject *array = vtk_matrix(transform, 3, must_be_finite);
         if (array == NULL) {
             RETURN_FALLBACK;
         }
@@ -1013,14 +1016,14 @@ static PyObject *fast_validate_transform4x4(PyObject *const *args, Py_ssize_t na
         matrix = shaped_array(transform, TRANSFORM_SHAPES, must_be_finite);
     }
     else if (is_lazy_instance(transform, "vtkMatrix4x4")) {
-        matrix = vtk_matrix(transform, 4);
+        matrix = vtk_matrix(transform, 4, must_be_finite);
         if (matrix == NULL) {
             RETURN_FALLBACK;
         }
     }
     else if (is_lazy_instance(transform, "vtkTransform")) {
         PyObject *inner = PyObject_CallMethod(transform, "GetMatrix", NULL);
-        matrix = inner == NULL ? NULL : vtk_matrix(inner, 4);
+        matrix = inner == NULL ? NULL : vtk_matrix(inner, 4, must_be_finite);
         Py_XDECREF(inner);
         if (matrix == NULL) {
             PyErr_Clear();
