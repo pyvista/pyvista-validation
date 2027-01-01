@@ -902,3 +902,56 @@ def test_integer_dtype_out_agrees(dtype_out, output, must_be_integer, pure):
             pyvista_validation.validate_array, pure.validate_array, values,
             dtype_out=dtype_out, must_be_finite=False, must_be_integer=must_be_integer, **output,
         )  # fmt: skip
+
+
+class _ArrayProtocol:
+    """An object NumPy reads through ``__array__``, which returns the array it holds."""
+
+    def __init__(self, array):
+        self.array = array
+
+    def __array__(self, dtype=None, copy=None):
+        return self.array
+
+
+COPIED = {
+    '__array__': lambda: _ArrayProtocol(np.arange(4.0)),
+    '__array__ subclass': lambda: _ArrayProtocol(NdarraySubclass([1.0, 2.0])),
+    '__array__ empty': lambda: _ArrayProtocol(np.array([])),
+    'bytearray': lambda: bytearray(b'abcd'),
+    'memoryview': lambda: memoryview(bytearray(b'abcd')),
+    'ndarray': lambda: np.arange(4.0),
+    'view': lambda: np.arange(8.0)[::2],
+    'empty': lambda: np.array([]),
+    'subclass': lambda: NdarraySubclass([1.0, 2.0]),
+    'masked': lambda: np.ma.array([1.0, 2.0], mask=[False, True]),
+    'list': lambda: [1.0, 2.0],
+    'tuple': lambda: (1, 2),
+    'nested': lambda: [[1, 2], [3, 4]],
+    'float': lambda: 2.0,
+    'numpy float': lambda: np.float64(2.0),
+    'range': lambda: range(3),
+    'list subclass': lambda: type('Listed', (list,), {})([1, 2]),
+}
+
+
+@pytest.mark.parametrize('kind', COPIED)
+@pytest.mark.parametrize('copy', [True, False])
+@pytest.mark.parametrize('as_any', [True, False])
+def test_copy_agrees(kind, copy, as_any, pure):
+    def result(function, **kwargs):
+        value = COPIED[kind]()
+        source = np.asarray(getattr(value, 'array', value))
+        out = function(value, copy=copy, as_any=as_any, must_be_real=False, **kwargs)
+        shares = isinstance(out, np.ndarray) and bool(np.shares_memory(out, source))
+        return out, shares, out is getattr(value, 'array', value), layout(out)
+
+    for kwargs in ({}, {'dtype_out': float}, {'reshape_to': -1}, {'to_list': True}):
+        expected = result(pure.validate_array, **kwargs)
+        actual = result(pyvista_validation.validate_array, **kwargs)
+        assert equal(actual[0], expected[0])
+        assert actual[1:] == expected[1:], kwargs
+        if copy:
+            assert not actual[1]
+            # An empty array shares no memory with anything, so it comes back as it is
+            assert not actual[2] or kind == 'empty'

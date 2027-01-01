@@ -3000,3 +3000,100 @@ def test_nan_without_the_finite_check_is_reported_by_the_failing_check():
     match = 'x values must all be greater than or equal to 0.'
     with pytest.raises(ValueError, match=match):
         validate_number(np.nan, must_be_nonnegative=True, must_be_finite=False, name='x')
+
+
+class _ArrayProtocol:
+    """An object NumPy reads through ``__array__``, which returns the array it holds."""
+
+    def __init__(self, array):
+        self.array = array
+
+    def __array__(self, dtype=None, copy=None):
+        return self.array
+
+
+class _ArrayInterface:
+    """An object NumPy reads through ``__array_interface__``."""
+
+    def __init__(self, array):
+        self.array = array
+        self.__array_interface__ = array.__array_interface__
+
+
+COPY_INPUTS = {
+    '__array__': lambda: _ArrayProtocol(np.arange(4.0)),
+    '__array__ subclass': lambda: _ArrayProtocol(np.arange(4.0).view(np.matrix)),
+    '__array__ empty': lambda: _ArrayProtocol(np.array([])),
+    '__array_interface__': lambda: _ArrayInterface(np.arange(4.0)),
+    'bytearray': lambda: bytearray(b'abcd'),
+    'memoryview': lambda: memoryview(bytearray(b'abcd')),
+    'array.array': lambda: __import__('array').array('d', [1.0, 2.0, 3.0]),
+    'ndarray': lambda: np.arange(4.0),
+    'ndarray view': lambda: np.arange(8.0)[::2],
+    'matrix': lambda: np.matrix([[1.0, 2.0]]),
+    'masked': lambda: np.ma.array([1.0, 2.0], mask=[False, True]),
+}
+
+
+@pytest.mark.filterwarnings('ignore:the matrix subclass:PendingDeprecationWarning')
+@pytest.mark.parametrize('kind', COPY_INPUTS)
+@pytest.mark.parametrize('as_any', [True, False])
+def test_copy_never_shares_memory_with_the_input(kind, as_any):
+    value = COPY_INPUTS[kind]()
+    source = np.asarray(getattr(value, 'array', value))
+    before = source.copy()
+    out = validate_array(value, copy=True, as_any=as_any, must_be_real=False)
+    assert out is not source
+    assert not np.shares_memory(out, source)
+    if out.size:
+        out[...] = 0
+    assert np.array_equal(source, before)
+    shared = validate_array(value, copy=False, as_any=as_any, must_be_real=False)
+    assert np.shares_memory(shared, source) or not source.size
+
+
+def test_copy_does_not_share_memory_with_a_vtk_array():
+    vtk = pytest.importorskip('vtkmodules.vtkCommonCore')
+    data = vtk.vtkDoubleArray()
+    data.SetNumberOfTuples(3)
+    data.Fill(1.0)
+    out = validate_array(data, copy=True)
+    out[:] = 5.0
+    assert data.GetValue(0) == 1.0
+    assert not np.shares_memory(out, np.asarray(data))
+
+
+class _CountingArray(np.ndarray):
+    """An array that counts the copies made of it."""
+
+    copies = 0
+
+    def copy(self, order='C'):
+        type(self).copies += 1
+        return super().copy(order)
+
+
+@pytest.mark.parametrize('as_any', [True, False])
+def test_copy_copies_an_array_once(as_any, monkeypatch):
+    monkeypatch.setattr(_CountingArray, 'copies', 0)
+    validate_array(np.arange(5.0).view(_CountingArray), copy=True, as_any=as_any)
+    assert _CountingArray.copies == (1 if as_any else 0)
+
+
+@pytest.mark.parametrize(
+    'value', [[1.0, 2.0], (1, 2), 2.0, 3, np.float64(2.0), [[1, 2], [3, 4]]], ids=repr
+)
+def test_copy_does_not_copy_a_new_array_again(value, monkeypatch):
+    made = []
+    real = np.asanyarray
+
+    def counting(*args, **kwargs):
+        out = real(*args, **kwargs).view(_CountingArray)
+        made.append(out)
+        return out
+
+    monkeypatch.setattr(_CountingArray, 'copies', 0)
+    monkeypatch.setattr(np, 'asanyarray', counting)
+    out = _cast_to_numpy(value, copy=True)
+    assert out is made[0]
+    assert _CountingArray.copies == 0

@@ -806,8 +806,9 @@ def validate_array(
         subclass is returned as a base ``np.ndarray`` view of the same data.
 
     copy : bool, default: False
-        If ``True``, a copy of the array is returned. A new array is always
-        made from a sequence, and one may also be made to satisfy ``dtype_out``.
+        If ``True``, the returned array shares no memory with the input. A new
+        array is always made from a sequence, and one may also be made to satisfy
+        ``dtype_out``.
 
     to_list : bool, default: False
         Return the validated array as a ``list`` or nested ``list``. Scalar

@@ -2,6 +2,15 @@
 
 #define MAXDIMS 64
 
+/* Whether NumPy always makes a new array from an object of this type. */
+static int makes_new_array(PyObject *obj)
+{
+    return PyList_CheckExact(obj) || PyTuple_CheckExact(obj) || PyRange_Check(obj) ||
+           PyFloat_CheckExact(obj) || PyLong_CheckExact(obj) || PyBool_Check(obj) ||
+           PyComplex_CheckExact(obj) || PyUnicode_CheckExact(obj) || PyBytes_CheckExact(obj) ||
+           PyArray_IsScalar(obj, Generic);
+}
+
 /* np.asanyarray or np.asarray, with the copy rule of _cast_to_numpy: a new reference to an
  * array of any dtype but object, or FALLBACK. */
 static PyObject *as_array(PyObject *obj, int as_any, int copy)
@@ -15,9 +24,15 @@ static PyObject *as_array(PyObject *obj, int as_any, int copy)
         Py_DECREF(array);
         RETURN_FALLBACK;
     }
-    /* An empty array shares no memory, so _cast_to_numpy leaves it alone; a sequence has
-     * already become a new array */
-    if (copy && PyArray_Check(obj) && PyArray_SIZE((PyArrayObject *)array) > 0) {
+    /* An empty array shares no memory with the array it views, so _cast_to_numpy leaves it
+     * alone; any other object may share its memory unless NumPy made a new array from it */
+    int shares = PyArray_Check(obj) ? PyArray_SIZE((PyArrayObject *)array) > 0 : !makes_new_array(obj);
+    if (copy && shares) {
+        /* A subclass copies itself through its own method, in Python */
+        if (!PyArray_CheckExact(array)) {
+            Py_DECREF(array);
+            RETURN_FALLBACK;
+        }
         PyObject *copied = PyArray_NewCopy((PyArrayObject *)array, NPY_CORDER);
         Py_DECREF(array);
         if (copied == NULL) {
