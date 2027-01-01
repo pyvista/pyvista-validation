@@ -1606,6 +1606,16 @@ def test_wrong_arguments_agree(name, pure):
     assert_same(fast, slow, *args, **{''.join(reversed('eman')): 'x'})
 
 
+def test_arguments_bind_to_their_own_parameter(pure):
+    fast, slow = pyvista_validation, pure
+    assert_same(fast.check_ndim, slow.check_ndim, [1, 2], 1, ndim=1)
+    # A keyword that is not interned
+    strict = ''.join(reversed('tcirts'))
+    for array in ([2, 1], [1, 1], [1, 2]):
+        for value in (True, False):
+            assert_same(fast.check_sorted, slow.check_sorted, array, **{strict: value})
+
+
 @pytest.mark.parametrize('name', ACCELERATED)
 def test_options_without_a_truth_value_agree(name, pure):
     fast, slow = getattr(pyvista_validation, name), getattr(pure, name)
@@ -1633,12 +1643,22 @@ def test_sorted_options_that_are_not_keywords_raise(spec):
             pyvista_validation.validate_array(array, must_be_sorted=spec)
 
 
-@pytest.mark.parametrize('value', [0, 1, 100])
-@pytest.mark.parametrize('dtype', [*'bhilqBHILQefd', 'g', '?', 'F'])
-def test_bounds_of_any_dtype_agree(dtype, value, pure):
-    bound = np.array(value, dtype)
-    pair = np.array([0, value], dtype)
-    for array in ([0, 1, 50], np.array([0.5, 100.0]), np.array([0, 100], np.uint64)):
+def typed_bounds():
+    """Return bounds of every numeric dtype, integers at the limits that tell dtypes apart."""
+    bounds = [np.array(value, dtype) for dtype in 'efdg?F' for value in (0, 1, 100)]
+    for dtype in 'bhilqBHILQ':
+        info = np.iinfo(dtype)
+        values = {0, 1, 100, 300, -1, info.min, info.max}
+        bounds += [np.array(v, dtype) for v in sorted(values) if info.min <= v <= info.max]
+    return bounds
+
+
+@pytest.mark.parametrize('bound', typed_bounds(), ids=lambda b: f'{b.dtype.char}-{b}')
+def test_bounds_of_any_dtype_agree(bound, pure):
+    pair = np.sort(np.array([0, bound.item()], bound.dtype))
+    # The low byte of 300 is 44, which 50 exceeds
+    arrays = ([50], [0, 1, 50], np.array([0.5, 100.0]), np.array([0, 100], np.uint64), [-200, 400])
+    for array in arrays:
         for strict in (True, False):
             for name in ('check_greater_than', 'check_less_than'):
                 fast, slow = getattr(pyvista_validation, name), getattr(pure, name)
@@ -1665,7 +1685,8 @@ def test_bounds_of_any_dtype_agree(dtype, value, pure):
     ids=repr,
 )
 def test_ranges_of_huge_or_odd_bounds_agree(rng, pure):
-    for array in (np.array([2**63 + 3], np.uint64), np.array([1]), [0.5]):
+    # Only an empty array passes whatever the bounds are, so it shows bounds in the wrong order
+    for array in (np.array([2**63 + 3], np.uint64), np.array([1]), [0.5], np.array([], np.uint64)):
         assert_same(pyvista_validation.check_range, pure.check_range, array, rng)
 
 
@@ -1673,8 +1694,9 @@ def test_ranges_of_huge_or_odd_bounds_agree(rng, pure):
 def test_huge_or_odd_single_bounds_agree(value, pure):
     for name in ('check_greater_than', 'check_less_than'):
         fast, slow = getattr(pyvista_validation, name), getattr(pure, name)
-        for array in ([1, 2], np.array([1, 2**64 - 2], np.uint64)):
-            assert_same(fast, slow, array, value)
+        for array in ([1, 2], np.array([1, 2**64 - 2], np.uint64), np.array([-(2**63)])):
+            for strict in (True, False):
+                assert_same(fast, slow, array, value, strict=strict)
 
 
 @pytest.mark.parametrize('dtype', [np.int8, np.int16, np.int32, np.uint8, np.uint32])
@@ -1691,11 +1713,17 @@ def test_bounds_at_the_limits_of_an_integer_dtype_agree(dtype, pure):
 def test_every_half_value_compares_exactly(pure):
     halves = np.arange(2**16, dtype=np.uint16).view(np.float16)
     halves = np.sort(halves[np.isfinite(halves)])
+
+    def decline(*args, **kwargs):
+        """Fail, since the fast path answers by itself."""
+        pytest.fail('the fast path declined')
+
     check = pyvista_validation.check_range
-    # The smallest and largest subnormals, and the smallest normal number
-    for bits in (0x0001, 0x0002, 0x03FF, 0x0400, 0x8001, 0x83FF):
+    fast = _accelerate._wrap(decline, 'check_range', '($module, array, rng, /)', 'm')
+    # Subnormals from the smallest to the largest, and the smallest normal number
+    for bits in (0x0001, 0x0002, 0x0200, 0x0300, 0x03FF, 0x0400, 0x8001, 0x8300, 0x83FF):
         value = np.array([bits], np.uint16).view(np.float16)
-        check(value, [float(value[0]), float(value[0])])
+        fast(value, [float(value[0]), float(value[0])])
         assert_same(check, pure.check_range, halves, [float(value[0]), np.inf])
         assert_same(check, pure.check_range, value.astype(float), np.repeat(value, 2))
     pyvista_validation.check_sorted(halves)
@@ -1846,6 +1874,35 @@ def test_matrix_objects_that_misbehave_agree(name, result, pure, monkeypatch):
 def test_object_whose_class_cannot_be_read_agrees(pure):
     for name in ('validate_transform3x3', 'validate_transform4x4'):
         assert_same(getattr(pyvista_validation, name), getattr(pure, name), BadClass())
+
+
+def test_arrays_too_large_to_copy_agree(pure):
+    fast, slow = pyvista_validation, pure
+    # Views of one element, whose copy no memory can hold
+    huge = np.broadcast_to(0.0, (2**58,))
+    assert_same(fast.validate_array, slow.validate_array, huge, copy=True)
+    assert_same(fast.check_ndim, slow.check_ndim, [1, 2], np.broadcast_to(np.int8(1), (2**58,)))
+    assert_same(fast.check_sorted, slow.check_sorted, huge)
+    assert_same(fast.check_unique, slow.check_unique, huge)
+    columns = np.broadcast_to(np.arange(2.0)[:, None], (2, 2**57))
+    assert_same(fast.check_sorted, slow.check_sorted, columns, axis=None)
+    for shape in ((2**40, 2**40), (2**62,)):
+        assert_same(fast.validate_array, slow.validate_array, np.zeros(1), broadcast_to=shape)
+
+
+class BadSubclassCheck(type):
+    """A metaclass whose subclass check raises."""
+
+    def __subclasscheck__(cls, subclass):
+        """Raise for any class."""
+        raise RuntimeError(subclass)
+
+
+def test_dtype_whose_subclass_check_raises_agrees(pure):
+    class Scalar(np.float64, metaclass=BadSubclassCheck):
+        """A NumPy scalar type that cannot be compared."""
+
+    assert_same(pyvista_validation.check_subdtype, pure.check_subdtype, np.float64, Scalar)
 
 
 def documented(doc):

@@ -21,8 +21,8 @@ static PyObject *as_array(PyObject *obj, int as_any, int copy)
         PyObject *copied = PyArray_NewCopy((PyArrayObject *)array, NPY_CORDER);
         Py_DECREF(array);
         if (copied == NULL) {
-            PyErr_Clear(); /* GCOV_EXCL_LINE */
-            RETURN_FALLBACK; /* GCOV_EXCL_LINE */
+            PyErr_Clear();
+            RETURN_FALLBACK;
         }
         return copied;
     }
@@ -160,8 +160,8 @@ static Py_ssize_t read_numbers(PyObject *spec, double **numbers, PyObject **hold
                                           NPY_ARRAY_CARRAY_RO | NPY_ARRAY_FORCECAST);
     Py_DECREF(array);
     if (doubles == NULL) {
-        PyErr_Clear(); /* GCOV_EXCL_LINE */
-        return -1; /* GCOV_EXCL_LINE */
+        PyErr_Clear();
+        return -1;
     }
     *holder = doubles;
     *numbers = (double *)PyArray_DATA((PyArrayObject *)doubles);
@@ -315,7 +315,7 @@ static PyObject *broadcast_view(PyArrayObject *array, npy_intp *dims, int nd)
     PyObject *view = PyArray_NewFromDescr(&PyArray_Type, descr, nd, dims, strides,
                                           PyArray_DATA(array), 0, NULL);
     if (view == NULL) {
-        return NULL; /* GCOV_EXCL_LINE */
+        return NULL;
     }
     Py_INCREF((PyObject *)array);
     if (PyArray_SetBaseObject((PyArrayObject *)view, (PyObject *)array) < 0) {
@@ -345,8 +345,8 @@ static int subdtype(PyArray_Descr *descr, PyObject *base)
     int result = PyObject_IsSubclass((PyObject *)descr->typeobj, cls);
     Py_XDECREF((PyObject *)base_descr);
     if (result < 0) {
-        PyErr_Clear(); /* GCOV_EXCL_LINE */
-        return -1; /* GCOV_EXCL_LINE */
+        PyErr_Clear();
+        return -1;
     }
     return result;
 }

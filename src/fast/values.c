@@ -800,8 +800,8 @@ static int sorted_ok(PyArrayObject *array, int ascending, int strict, PyObject *
         if (!(PyArray_IS_C_CONTIGUOUS(array) || PyArray_IS_F_CONTIGUOUS(array))) {
             owned = PyArray_Ravel(array, NPY_ANYORDER);
             if (owned == NULL) {
-                PyErr_Clear(); /* GCOV_EXCL_LINE */
-                return -1; /* GCOV_EXCL_LINE */
+                PyErr_Clear();
+                return -1;
             }
             walk = (PyArrayObject *)owned;
         }
@@ -814,8 +814,8 @@ static int sorted_ok(PyArrayObject *array, int ascending, int strict, PyObject *
         PyObject *copy = PyArray_NewCopy(array, NPY_CORDER);
         Py_XDECREF(owned);
         if (copy == NULL) {
-            PyErr_Clear(); /* GCOV_EXCL_LINE */
-            return -1; /* GCOV_EXCL_LINE */
+            PyErr_Clear();
+            return -1;
         }
         owned = copy;
         walk = array = (PyArrayObject *)copy;
@@ -939,8 +939,8 @@ static int unique_ok(PyArrayObject *array, int equal_nan)
     }
     PyObject *sorted = PyArray_Flatten(array, NPY_CORDER);
     if (sorted == NULL) {
-        PyErr_Clear(); /* GCOV_EXCL_LINE */
-        return -1; /* GCOV_EXCL_LINE */
+        PyErr_Clear();
+        return -1;
     }
     if (marks) {
         int different = unique_in_bitmap(PyArray_BYTES((PyArrayObject *)sorted), n, typenum, width);
