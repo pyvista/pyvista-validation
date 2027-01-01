@@ -13,7 +13,6 @@ A ``validate`` function typically:
 
 from __future__ import annotations
 
-import functools
 import inspect
 import itertools
 import math
@@ -24,6 +23,7 @@ from typing import Literal
 from typing import TypedDict
 from typing import cast
 from typing import overload
+import warnings
 
 import numpy as np
 
@@ -58,7 +58,6 @@ else:
     from typing_extensions import TypeVar
 
 if TYPE_CHECKING:
-    from collections.abc import Hashable
     from collections.abc import Sequence
     from typing import Any
     from typing import Never
@@ -906,9 +905,11 @@ def validate_array(
         if (
             type(arr_out) is np.ndarray
             and numeric.dtype.kind == 'f'
-            and _is_integer_dtype_out(dtype_out)
+            and dtype_out is not None
+            and dtype_out is not float
+            and (dtype_out is int or _integer_limits(dtype_out) is not None)
         ):
-            whole = _astype_same_value(arr_out, cast('_DTypeLike', dtype_out))
+            whole = _astype_same_value(arr_out, dtype_out)
         if whole is None:
             check_integer(numeric, strict=False, name=name)
     if must_be_in_range is not None:
@@ -954,7 +955,11 @@ def validate_array(
     ):
         if whole is not None:
             arr_out = whole
-        elif arr_out.dtype.kind in 'fiu' and _is_integer_dtype_out(dtype_out):
+        elif (
+            dtype_out is not float
+            and arr_out.dtype.kind in 'fiu'
+            and (dtype_out is int or _integer_limits(dtype_out) is not None)
+        ):
             arr_out = _astype_integer(arr_out, dtype_out, name)
         else:
             # Copy was done earlier, so don't do it again here
@@ -2316,10 +2321,16 @@ def _asarray_any(
 _FEW = 32
 
 
+_INTEGER_LIMITS: dict[object, _Limits | None] = {}
+
+
 def _integer_limits(dtype: _DTypeLike, /) -> _Limits | None:
     """Return the limits of an integer dtype, or None for any other dtype."""
     try:
-        return _cached_integer_limits(cast('Hashable', dtype))
+        return _INTEGER_LIMITS[dtype]
+    except KeyError:
+        limits = _INTEGER_LIMITS[dtype] = _uncached_integer_limits(dtype)
+        return limits
     except TypeError:
         return _uncached_integer_limits(dtype)
 
@@ -2341,12 +2352,6 @@ def _uncached_integer_limits(dtype: _DTypeLike, /) -> _Limits | None:
     highest = (1 << bits) - 1 if resolved.kind == 'u' else (1 << (bits - 1)) - 1
     lowest = 0 if resolved.kind == 'u' else -highest - 1
     return lowest, highest
-
-
-@functools.cache
-def _cached_integer_limits(dtype: Hashable, /) -> _Limits | None:
-    """Return the limits of an integer dtype that can be hashed, or None for any other dtype."""
-    return _uncached_integer_limits(cast('_DTypeLike', dtype))
 
 
 def _check_integer_fits(
@@ -2445,24 +2450,23 @@ def _astype(array: npt.NDArray[_AnyScalar], dtype: _DTypeLike, /) -> npt.NDArray
 
 
 def _supports_same_value() -> bool:
-    """Return whether NumPy can cast with ``casting='same_value'``."""
+    """Return whether NumPy casts with ``casting='same_value'`` and rejects without a warning."""
     try:
         np.empty(0).astype(int, casting='same_value')
     except (TypeError, ValueError):
         return False
-    return True
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            np.array([2.0**63]).astype(np.int64, casting='same_value')
+    except ValueError:
+        return True
+    except RuntimeWarning:
+        return False
+    return False
 
 
 _SAME_VALUE = _supports_same_value()
-
-
-def _is_integer_dtype_out(dtype: object, /) -> bool:
-    """Return whether a ``dtype_out`` is an integer dtype."""
-    return dtype is int or (
-        dtype is not None
-        and dtype is not float
-        and _integer_limits(cast('_DTypeLike', dtype)) is not None
-    )
 
 
 def _astype_same_value(
