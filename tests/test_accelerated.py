@@ -554,6 +554,50 @@ def test_transforms_agree(transform, pure):
             )  # fmt: skip
 
 
+def non_finite_transform_inputs():
+    """Return VTK and SciPy objects that hold a non-finite value."""
+    inputs = []
+    if HAS_VTK:
+        for bad in (np.nan, np.inf, -np.inf):
+            matrix3x3 = vtkMatrix3x3()
+            matrix3x3.SetElement(0, 1, bad)
+            matrix4x4 = vtkMatrix4x4()
+            matrix4x4.SetElement(1, 1, bad)
+            transform = vtkTransform()
+            transform.Scale(bad, 1, 1)
+            inputs += [matrix3x3, matrix4x4, transform]
+    if HAS_SCIPY:
+        inputs.append(Rotation.from_rotvec([np.inf, 0, 0]))
+    return inputs
+
+
+@pytest.mark.parametrize(
+    'transform', non_finite_transform_inputs(), ids=lambda x: type(x).__name__
+)
+def test_non_finite_transform_objects_agree(transform, pure):
+    # The first object of each type goes to Python, which resolves the lazy class
+    pyvista_validation.validate_transform4x4(transform, must_be_finite=False)
+    for options in ({}, {'must_be_finite': False}, {'must_be_finite': True, 'name': 'T'}):
+        for name in ('validate_transform4x4', 'validate_transform3x3'):
+            assert_same(
+                getattr(pyvista_validation, name), getattr(pure, name), transform, **options
+            )
+    assert_same(pyvista_validation.validate_rotation, pure.validate_rotation, transform)
+
+
+@pytest.mark.parametrize('size', [3, 4])
+def test_transforms_agree_on_arrays_that_are_not_real(size, pure):
+    huge = np.eye(size, dtype=int).tolist()
+    huge[0][0] = 2**64
+    arrays = [
+        np.eye(size, dtype=bool), np.eye(size, dtype=complex), np.eye(size).astype(str),
+        np.eye(size, dtype=object), np.eye(size, dtype=bool).tolist(), huge, True, 1j, b'abc', {},
+    ]  # fmt: skip
+    for array in arrays:
+        for name in ('validate_transform4x4', 'validate_transform3x3', 'validate_rotation'):
+            assert_same(getattr(pyvista_validation, name), getattr(pure, name), array)
+
+
 def axes_inputs():
     """Return argument tuples for validate_axes, valid and not."""
     eye = np.eye(3)
@@ -590,6 +634,82 @@ AXES_OPTIONS = [
 def test_validate_axes_agrees(axes, pure):
     for options in AXES_OPTIONS:
         assert_same(pyvista_validation.validate_axes, pure.validate_axes, *axes, **options)
+
+
+def assert_same_bits(fast, slow, *args, **kwargs):
+    """Assert agreement, and that returned arrays hold the same bytes."""
+    assert_same(fast, slow, *args, **kwargs)
+    expected = outcome(slow, *args, **kwargs)
+    if expected[0] == 'returned':
+        assert fast(*args, **kwargs).tobytes() == expected[1].tobytes()
+
+
+AXES_BASES = {
+    'right': np.array([[0.6, 0.8, 0.0], [-0.8, 0.6, 0.0], [0.0, 0.0, 1.0]]),
+    'left': np.array([[0.6, 0.8, 0.0], [-0.8, 0.6, 0.0], [0.0, 0.0, -1.0]]),
+    'skewed': np.array([[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+    'parallel': np.array([[1.0, 2.0, 3.0], [2.0, 4.0, 6.0], [0.0, 0.0, 1.0]]),
+    'nearly-parallel': np.array([[1.0, 0.0, 0.0], [1.0, 1e-9, 0.0], [0.0, 0.0, 1.0]]),
+    'nearly-orthogonal': np.array([[1.0, 1e-7, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+    'zero-row': np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.0]]),
+    'general': np.array([[0.3, -1.7, 0.9], [2.1, 0.4, -0.6], [-0.2, 0.8, 1.5]]),
+}
+AXES_EXPONENTS = [-323, -320, -310, *range(-300, 301, 25), 305, 308]
+
+
+@pytest.mark.parametrize('base', AXES_BASES)
+@pytest.mark.parametrize('exponent', AXES_EXPONENTS)
+def test_validate_axes_agrees_at_any_scale(base, exponent, pure):
+    with np.errstate(over='ignore'):
+        axes = AXES_BASES[base] * float(f'1e{exponent}')
+    bounded = max(-300, min(300, exponent))
+    mixed = AXES_BASES[base] * [[float(f'1e{bounded}')], [1.0], [float(f'1e{-bounded}')]]
+    forms = [
+        (axes,), (axes[0], axes[1]), (axes[0], axes[1], axes[2]), (axes.tolist(),),
+        (mixed,), (mixed[0], mixed[1]), (mixed[1], mixed[2]),
+    ]  # fmt: skip
+    for form in forms:
+        for options in AXES_OPTIONS:
+            assert_same_bits(
+                pyvista_validation.validate_axes, pure.validate_axes, *form, **options
+            )
+
+
+def test_validate_axes_agrees_on_a_wide_range_within_a_row(pure):
+    for small in (1e-200, 1e-300, 1e-310, 5e-324):
+        axes = np.array([[1e200, small, 0.0], [-small, 1e200, 0.0], [0.0, 0.0, 1.0]])
+        for form in ((axes,), (axes[0], axes[1])):
+            for options in AXES_OPTIONS:
+                assert_same_bits(
+                    pyvista_validation.validate_axes, pure.validate_axes, *form, **options
+                )
+
+
+@pytest.mark.parametrize('exponent', [-1022, -501, -500, -499, -250, 250, 499, 500, 501, 1018])
+def test_validate_axes_agrees_around_a_power_of_two(exponent, pure):
+    rng = np.random.default_rng(exponent % 97)
+    for index in range(60):
+        axes = np.ldexp(rng.standard_normal((3, 3)), exponent + rng.integers(-2, 3, size=(3, 1)))
+        if index % 3 == 0:
+            axes[index % 2, index % 3] *= 2.0 ** -int(rng.integers(1, 1074))
+        options = AXES_OPTIONS[index % len(AXES_OPTIONS)]
+        for form in ((axes,), (axes[0], axes[1]), tuple(axes)):
+            assert_same_bits(
+                pyvista_validation.validate_axes, pure.validate_axes, *form, **options
+            )
+
+
+def test_validate_axes_agrees_on_random_axes(pure):
+    rng = np.random.default_rng(0)
+    for index in range(400):
+        rotation, _ = np.linalg.qr(rng.standard_normal((3, 3)))
+        axes = rotation + rng.standard_normal((3, 3)) * 10.0 ** rng.uniform(-12, 0) * (index % 2)
+        axes = axes * 10.0 ** rng.uniform(-3, 3, size=(3, 1))
+        options = AXES_OPTIONS[index % len(AXES_OPTIONS)]
+        for form in ((axes,), (axes[0], axes[1]), tuple(axes.tolist())):
+            assert_same_bits(
+                pyvista_validation.validate_axes, pure.validate_axes, *form, **options
+            )
 
 
 def rotation_inputs():
