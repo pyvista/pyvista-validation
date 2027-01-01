@@ -154,6 +154,27 @@ OPTIONS: dict[str, dict[str, object]] = {
 for option, kwargs in OPTIONS.items():
     passes(f'validate_array {option}: tuple', pv.validate_array, VECTOR, **kwargs)
     passes(f'validate_array {option}: array', pv.validate_array, ARRAY, **kwargs)
+passes('validate_array to_tuple: 0-d array', pv.validate_array, np.array(1.5), to_tuple=True)
+passes('validate_array to_tuple: 2-d array', pv.validate_array, MATRIX, to_tuple=True)
+passes(
+    'validate_array to_tuple: 3-d array',
+    pv.validate_array,
+    np.arange(24.0).reshape(2, 3, 4),
+    to_tuple=True,
+)
+passes(
+    'validate_array to_tuple: 1e4x3 float64 array',
+    pv.validate_array,
+    POINTS[:10_000],
+    to_tuple=True,
+)
+passes(
+    'validate_array to_tuple: string array',
+    pv.validate_array,
+    np.array(['a', 'b']),
+    must_be_real=False,
+    to_tuple=True,
+)
 passes(
     'validate_array must_be_sorted descending: tuple',
     pv.validate_array,

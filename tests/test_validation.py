@@ -3268,3 +3268,57 @@ def test_check_integer_on_other_dtypes():
     assert check_integer(2**70) == 2**70
     with pytest.raises(TypeError):
         check_integer(np.array(['a']))
+
+
+TUPLE_CASES = [
+    (np.array(1.5), 1.5),
+    (np.array(2), 2),
+    (np.array(True), True),
+    (np.array('a'), 'a'),
+    (np.array([1.5, 2.5]), (1.5, 2.5)),
+    (np.array([1, 2], dtype=np.uint8), (1, 2)),
+    (np.array([True, False]), (True, False)),
+    (np.array(['a', 'b']), ('a', 'b')),
+    (np.array([1.0, 2.0], dtype='>f4'), (1.0, 2.0)),
+    (np.array([]), ()),
+    (np.arange(6.0).reshape(2, 3), ((0.0, 1.0, 2.0), (3.0, 4.0, 5.0))),
+    (np.arange(6).reshape(2, 3)[:, ::2], ((0, 2), (3, 5))),
+    (np.asfortranarray(np.arange(4).reshape(2, 2)), ((0, 1), (2, 3))),
+    (np.array([['a'], ['b']]), (('a',), ('b',))),
+    (np.zeros((0, 3)), ()),
+    (np.zeros((3, 0)), ((), (), ())),
+    (np.arange(8).reshape(2, 2, 2), (((0, 1), (2, 3)), ((4, 5), (6, 7)))),
+    (np.zeros((2, 0, 3)), ((), ())),
+    (np.zeros((1, 1, 1, 1)), ((((0.0,),),),)),
+    (NdarraySubclass([[1, 2]]), ((1, 2),)),
+    (np.ma.masked_array([1.0, 2.0], mask=[False, True]), (1.0, None)),
+]
+
+
+def nested_types(obj):
+    """Return the types of an object and of everything nested in it."""
+    if isinstance(obj, (tuple, list)):
+        return (type(obj), [nested_types(item) for item in obj])
+    return type(obj)
+
+
+@pytest.mark.parametrize(('array', 'expected'), TUPLE_CASES)
+def test_to_tuple_nesting_and_element_types(array, expected):
+    for result in (
+        _cast_to_tuple(array),
+        validate_array(array, to_tuple=True, must_be_real=False),
+    ):
+        assert result == expected
+        assert nested_types(result) == nested_types(expected)
+    as_list = validate_array(array, to_list=True, must_be_real=False)
+    assert nested_types(as_list) == nested_types(_cast_to_list(array))
+
+
+def test_cast_to_tuple_of_sequences_and_objects():
+    assert _cast_to_tuple([[1, 2], [3, 4]]) == ((1, 2), (3, 4))
+    assert _cast_to_tuple((1.5,)) == (1.5,)
+    assert _cast_to_tuple(3) == 3
+    with pytest.raises(TypeError, match='Object arrays are not supported'):
+        _cast_to_tuple(np.array([1, 2], dtype=object))
+    with pytest.raises(TypeError, match='Object arrays are not supported'):
+        _cast_to_tuple(np.array([[1, None]], dtype=object))
