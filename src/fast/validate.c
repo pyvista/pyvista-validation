@@ -168,6 +168,25 @@ static int integer_cast_ok(PyObject *input, PyArrayObject *array, PyObject *dtyp
     return values_ok(array, &spec) == 1;
 }
 
+/* Whether integer_cast_ok checks that every value of the array is a whole number. */
+static int cast_checks_whole(PyArrayObject *array, PyObject *dtype)
+{
+    if (!PyTypeNum_ISFLOAT(PyArray_TYPE(array)) || dtype == (PyObject *)&PyFloat_Type) {
+        return 0;
+    }
+    if (dtype == (PyObject *)&PyLong_Type) {
+        return 1;
+    }
+    PyArray_Descr *descr = NULL;
+    if (!PyArray_DescrConverter(dtype, &descr)) {
+        PyErr_Clear();
+        return 0;
+    }
+    int whole = PyTypeNum_ISINTEGER(descr->type_num);
+    Py_DECREF(descr);
+    return whole;
+}
+
 /* validate_array of small input as a list, tuple or number, without an array: a new
  * reference, NULL with no error set for a call that goes through NumPy instead, or NULL
  * with the error set when memory runs out. */
@@ -398,6 +417,10 @@ static PyObject *array_core(PyObject *const *a)
     /* The element-wise checks, one pass */
     if (GIVEN(a[A_RANGE]) && !read_range(a, &spec)) {
         DECLINE;
+    }
+    /* The cast to an integer dtype_out checks for whole numbers itself */
+    if (spec.integer && GIVEN(a[A_DTYPE_OUT]) && cast_checks_whole(array, a[A_DTYPE_OUT])) {
+        spec.integer = 0;
     }
     if ((spec.nonnegative || spec.finite || spec.integer || spec.low_set) &&
         values_ok(array, &spec) != 1) {
