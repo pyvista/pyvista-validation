@@ -2405,6 +2405,10 @@ _INTEGER_LIMITS: dict[object, _Limits | None] = {}
 
 def _integer_limits(dtype: _DTypeLike, /) -> _Limits | None:
     """Return the limits of an integer dtype, or None for any other dtype."""
+    kind = type(dtype)
+    # Only a type, a string and a dtype equal nothing that names another dtype
+    if not (kind is type or kind is str or isinstance(dtype, np.dtype)):
+        return _uncached_integer_limits(dtype)
     try:
         return _INTEGER_LIMITS[dtype]
     except KeyError:
