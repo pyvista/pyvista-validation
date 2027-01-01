@@ -62,6 +62,7 @@ from pyvista_validation.check import _is_integer
 from pyvista_validation.check import _is_ndim
 from pyvista_validation.check import _is_real
 from pyvista_validation.check import _validate_shape_value
+from pyvista_validation.validate import _SAME_VALUE
 from pyvista_validation.validate import _array_from_vtkmatrix
 from pyvista_validation.validate import _set_default_kwarg_mandatory
 
@@ -3229,7 +3230,10 @@ def test_dtype_out_returns_what_numpy_does(values, container, dtype_out, same_va
     np.testing.assert_array_equal(np.array(listed, dtype=expected.dtype), expected)
 
 
-@pytest.mark.skipif(np.__version__ < '2.4', reason="needs casting='same_value'")
+@pytest.mark.skipif(
+    not _SAME_VALUE,
+    reason="NumPy has no casting='same_value', or it accepts 2**63 as int64",
+)
 @pytest.mark.parametrize('dtype_out', [t for t in PARITY_DTYPES if t is not bool])
 @pytest.mark.parametrize('source', ['i1', 'u1', 'i2', 'u2', 'i4', 'u4', 'i8', 'u8', 'f4', 'f8'])
 @pytest.mark.filterwarnings('ignore::RuntimeWarning')
