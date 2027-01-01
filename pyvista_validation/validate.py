@@ -109,7 +109,7 @@ if TYPE_CHECKING:
     from .check import _ShapeLike
 
     # The smallest and largest value of an integer dtype, then the nearest floats outside them
-    _Limits: TypeAlias = tuple[int, int, float, float]
+    _Limits: TypeAlias = tuple[int, int]
 
     # Everything a validate function can return, by function, for calls whose output mode
     # is not known statically.
@@ -794,11 +794,13 @@ def validate_array(
 
     dtype_out : DTypeLike, optional
         Set the data-type of the returned array. By default, the
-        ``dtype`` is inferred from the input data. Values that an integer
-        type cannot hold, including NaN and fractional values, raise a
-        ``ValueError``. With ``to_list`` or ``to_tuple`` and either no
-        ``dtype_out`` or the builtin ``int``, integers beyond 64 bits are
-        returned unchanged.
+        ``dtype`` is inferred from the input data. Real values that an
+        integer type cannot hold, including NaN and fractional values,
+        raise a ``ValueError``. With ``to_list`` or ``to_tuple`` and either
+        no ``dtype_out`` or the builtin ``int``, a single integer beyond 64
+        bits and a sequence of integers that no one integer type holds are
+        returned unchanged. Value checks on such a sequence compare the
+        ``float64`` values NumPy reads.
 
     as_any : bool, default: True
         Allow subclasses of ``np.ndarray`` to pass through. Otherwise, a
@@ -901,7 +903,11 @@ def validate_array(
     whole = None
     if must_be_integer:
         # A float array that casts unchanged to an integer dtype_out holds whole numbers
-        if numeric.dtype.kind == 'f' and _is_integer_dtype_out(dtype_out):
+        if (
+            type(arr_out) is np.ndarray
+            and numeric.dtype.kind == 'f'
+            and _is_integer_dtype_out(dtype_out)
+        ):
             whole = _astype_same_value(arr_out, cast('_DTypeLike', dtype_out))
         if whole is None:
             check_integer(numeric, strict=False, name=name)
@@ -2006,7 +2012,7 @@ def validate_arrayN_unsigned(  # noqa: N802
     _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_be_integer', True)
     _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_be_nonnegative', True)
 
-    # A value above what the output dtype can hold would otherwise wrap around
+    # Report a value above what the output dtype can hold as a range error
     limit = cast('_Limits', _integer_limits(cast('_DTypeLike', dtype_out)))[1]
     user_range = kwargs.get('must_be_in_range')
     rng = _cast_to_numpy([0, limit] if user_range is None else user_range)
@@ -2334,7 +2340,7 @@ def _uncached_integer_limits(dtype: _DTypeLike, /) -> _Limits | None:
     bits = 8 * resolved.itemsize
     highest = (1 << bits) - 1 if resolved.kind == 'u' else (1 << (bits - 1)) - 1
     lowest = 0 if resolved.kind == 'u' else -highest - 1
-    return lowest, highest, float(lowest - 1), float(highest + 1)
+    return lowest, highest
 
 
 @functools.cache
@@ -2350,25 +2356,10 @@ def _check_integer_fits(
     name: str,
     /,
 ) -> None:
-    """Raise if a real array holds a value beyond the limits of an integer ``dtype``."""
-    source = array.dtype
-    kind = source.kind
-    lowest, highest, below, above = limits
-    if kind != 'f':
-        inside = _integer_limits(source) if kind in 'iu' else None
-        if inside is None or (lowest <= inside[0] and inside[1] <= highest):
-            return
-    if type(array) is np.ndarray and array.size <= _FEW:
-        values = _flat(array).tolist()
-        # A NaN fails a comparison or makes the sum NaN
-        if not values or (
-            below < min(values) and max(values) < above and (total := sum(values)) == total
-        ):
-            return
-    elif not array.size or (isinstance(array, np.ma.MaskedArray) and not array.count()):
-        return
+    """Raise if a real array holds NaN or a value beyond the limits of an integer ``dtype``."""
+    lowest, highest = limits
     low, high = _span(array)
-    # A float is cut toward zero, so anything inside the next integers fits
+    # Anything strictly inside the next integers is within range
     if lowest - 1 < low <= high < highest + 1:
         return
     if math.isnan(low):
@@ -2381,7 +2372,7 @@ def _check_within(
     low: float, high: float, limits: _Limits, dtype: _DTypeLike, name: str, /
 ) -> None:
     """Raise if the smallest or largest value is beyond the limits of an integer ``dtype``."""
-    lowest, highest, _, _ = limits
+    lowest, highest = limits
     if low < lowest or high > highest:
         limit = (
             f'greater than or equal to {lowest}'
@@ -2478,16 +2469,38 @@ def _astype_same_value(
     array: npt.NDArray[_AnyScalar], dtype: _DTypeLike, /
 ) -> npt.NDArray[_AnyScalar] | None:
     """Cast a real array to an integer dtype without copying, or return None if a value changes."""
-    if _SAME_VALUE and type(array) is np.ndarray:
+    source = array.dtype
+    # NumPy checks only native byte order, and rejects whole float16 values
+    if (
+        _SAME_VALUE
+        and type(array) is np.ndarray
+        and source.isnative
+        and (source.kind in 'iu' or source.char in 'fd')
+    ):
         try:
             out = array.astype(dtype, casting='same_value', copy=False)
         except ValueError:
             return None
-        return cast('npt.NDArray[_AnyScalar]', out)
+        if out.dtype.isnative:
+            return cast('npt.NDArray[_AnyScalar]', out)
+    if not _is_unchanged_as_integer(array, cast('_Limits', _integer_limits(dtype))):
+        return None
     with np.errstate(invalid='ignore'):
-        changed = _astype(array, dtype)
-    same = bool(np.all(np.ma.filled(changed == array, fill_value=True)))
-    return changed if same else None
+        return _astype(array, dtype)
+
+
+def _is_unchanged_as_integer(array: npt.NDArray[np.generic[object]], limits: _Limits, /) -> bool:
+    """Return whether every value of a real array is a whole number within integer limits."""
+    if not array.size or (isinstance(array, np.ma.MaskedArray) and not array.count()):
+        return True
+    lowest, highest = limits
+    low, high = _span(array)
+    if not lowest - 1 < low <= high < highest + 1:
+        return False
+    if array.dtype.kind != 'f':
+        return True
+    floats = cast('npt.NDArray[np.float64]', array)
+    return bool(np.all(np.ma.filled(floats == np.trunc(floats), fill_value=True)))
 
 
 def _astype_integer(

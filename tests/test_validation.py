@@ -2808,27 +2808,68 @@ def test_dtype_out_integer_rejects_fractions_and_nan(dtype_out):
         validate_array([np.inf], dtype_out=dtype_out, must_be_finite=False, name='x')
 
 
-def test_dtype_out_integer_without_the_same_value_cast(monkeypatch):
+CHANGED_BY_THE_CAST = [
+    (np.int8, np.array([1.5]), 'x values must all be integers to have dtype int8.'),
+    (np.int8, np.array([300.0]), 'less than or equal to 127 to have dtype int8.'),
+    (np.uint64, np.array([-1]), 'greater than or equal to 0 to have dtype uint64.'),
+    (np.int64, np.array([np.nan]), 'x values must not be NaN to have dtype int64.'),
+    (np.int64, np.array([2.0**63]), 'less than or equal to 9223372036854775807'),
+    (np.uint64, np.array([2.0**64]), 'less than or equal to 18446744073709551615'),
+    (np.int64, np.ma.masked_array([2.0**63, 1.0]), 'less than or equal to 9223372036854775807'),
+    (int, np.array([1.5, 2.0], dtype='>f8'), 'x values must all be integers to have dtype'),
+    (np.int8, np.array([300, 1], dtype='>u2'), 'less than or equal to 127 to have dtype int8.'),
+    ('>i4', [1.5, 2.0], 'x values must all be integers to have dtype int32.'),
+    ('>i2', [70000], 'less than or equal to 32767 to have dtype int16.'),
+    (np.int8, np.array([-128.5], dtype=np.float16), 'x values must all be integers'),
+]
+
+
+@pytest.fixture(params=[True, False])
+def same_value_module(request, monkeypatch):
     from pyvista_validation import validate as module
 
-    monkeypatch.setattr(module, '_SAME_VALUE', False)
-    assert module.validate_array(np.array([1.0, 2.0]), dtype_out=np.int8).tolist() == [1, 2]
-    assert module.validate_array(np.array([300]), dtype_out=np.uint16).dtype == np.uint16
-    with pytest.raises(ValueError, match='x values must all be integers to have dtype int8'):
-        module.validate_array(np.array([1.5]), dtype_out=np.int8, name='x')
-    with pytest.raises(ValueError, match='less than or equal to 127 to have dtype int8'):
-        module.validate_array(np.array([300.0]), dtype_out=np.int8)
-    with pytest.raises(ValueError, match='greater than or equal to 0 to have dtype uint64'):
-        module.validate_array(np.array([-1]), dtype_out=np.uint64)
-    with pytest.raises(ValueError, match='must not be NaN to have dtype int64'):
-        module.validate_array(np.array([np.nan]), dtype_out=np.int64, must_be_finite=False)
+    monkeypatch.setattr(module, '_SAME_VALUE', request.param and module._SAME_VALUE)
+    return module
 
 
-@pytest.mark.parametrize('same_value', [True, False])
-def test_must_be_integer_with_an_integer_dtype_out(same_value, monkeypatch):
-    from pyvista_validation import validate as module
+@pytest.mark.parametrize(('dtype_out', 'values', 'message'), CHANGED_BY_THE_CAST)
+def test_dtype_out_rejects_any_value_the_cast_would_change(
+    dtype_out, values, message, same_value_module
+):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        same_value_module.validate_array(
+            values, dtype_out=dtype_out, must_be_finite=False, name='x'
+        )
 
-    monkeypatch.setattr(module, '_SAME_VALUE', same_value and module._SAME_VALUE)
+
+UNCHANGED_BY_THE_CAST = [
+    (np.int8, np.array([1.0, 2.0])),
+    (np.uint16, np.array([300])),
+    (np.int32, np.array([40000.0], dtype=np.float16)),
+    ('>i2', np.array([1.0, 2.0], dtype='>f8')),
+    (np.int64, np.array([-(2.0**63), -0.0])),
+    (np.uint8, np.ma.masked_array([1.5, 2.0], mask=[True, False])),
+    (np.int8, np.ma.masked_array([1.5], mask=[True])),
+    (np.int8, np.array([])),
+]
+
+
+@pytest.mark.parametrize(('dtype_out', 'values'), UNCHANGED_BY_THE_CAST)
+def test_dtype_out_keeps_values_the_cast_does_not_change(dtype_out, values, same_value_module):
+    out = same_value_module.validate_array(values, dtype_out=dtype_out)
+    assert out.dtype == np.dtype(dtype_out)
+    assert np.ma.allequal(out, values)
+
+
+def test_must_be_integer_checks_masked_values_with_an_integer_dtype_out():
+    masked = np.ma.masked_array([1.5, 2.0], mask=[True, False])
+    for dtype_out in (None, int):
+        with pytest.raises(ValueError, match=re.escape('x must have integer-like values.')):
+            validate_array(masked, must_be_integer=True, dtype_out=dtype_out, name='x')
+
+
+def test_must_be_integer_with_an_integer_dtype_out(same_value_module):
+    module = same_value_module
     kwargs = {'must_be_integer': True, 'name': 'x'}
     out = module.validate_array(np.array([1.0, 2.0]), dtype_out=np.int8, **kwargs)
     assert out.dtype == np.int8
@@ -2841,6 +2882,10 @@ def test_must_be_integer_with_an_integer_dtype_out(same_value, monkeypatch):
         module.validate_array([1.5, 2.0], dtype_out=int, **kwargs)
     with pytest.raises(ValueError, match=match):
         module.validate_array([1.5, 2.0], dtype_out=int, must_be_in_range=[5, 6], **kwargs)
+    with pytest.raises(ValueError, match=match):
+        module.validate_array(np.array([1.5, 2.0], dtype='>f8'), dtype_out=int, **kwargs)
+    with pytest.raises(ValueError, match=match):
+        module.validate_array([1.5, 2.0], dtype_out='>i4', **kwargs)
     with pytest.raises(ValueError, match='less than or equal to 127 to have dtype int8'):
         module.validate_array([300.0], dtype_out=np.int8, **kwargs)
     with pytest.raises(

@@ -880,21 +880,25 @@ def test_value_checks_agree_on_byte_order(dtype, values, pure):
         )  # fmt: skip
 
 
-CAST_DTYPES = [np.int8, np.int32, np.int64, np.uint8, np.uint64, int]
+CAST_DTYPES = [np.int8, np.int32, np.int64, np.uint8, np.uint64, int, '>i4']
 CAST_INPUTS = [
     [127, -128], [128], [-129], [255.9], [-0.9], [-1.0], (2**31, 0), [2.0**63], [-(2.0**63)],
     [2.0**64], [np.nan], [np.inf], [1e300], np.array([300]), np.array([-1], dtype=np.int8),
     np.array([200], dtype=np.uint8), np.array([2**63], dtype=np.uint64),
     np.array([128.5], dtype=np.float32), np.array([1.0, 2.0], dtype='>f8'), np.array([]),
     [2**63 + 1, -1], (2**64 - 1, 0), [[2**63 + 1, -1], [0, 5]], [2**63 + 1, 1.5], [2**64, 1],
+    np.array([1.5, 2.0], dtype='>f8'), np.array([300, 1], dtype='>u2'),
+    np.array([40000.0], dtype=np.float16), np.ma.masked_array([2.0**63, 1.0]),
+    np.ma.masked_array([1.5, 2.0], mask=[True, False]), [1.5, 2.0], np.arange(40.0) + 0.5,
 ]  # fmt: skip
 
 
 @pytest.mark.parametrize('dtype_out', [None, float, *CAST_DTYPES])
 @pytest.mark.parametrize('output', [{}, {'to_list': True}, {'to_tuple': True}])
-def test_integer_dtype_out_agrees(dtype_out, output, pure):
+@pytest.mark.parametrize('must_be_integer', [False, True])
+def test_integer_dtype_out_agrees(dtype_out, output, must_be_integer, pure):
     for values in CAST_INPUTS:
         assert_same(
             pyvista_validation.validate_array, pure.validate_array, values,
-            dtype_out=dtype_out, must_be_finite=False, **output,
+            dtype_out=dtype_out, must_be_finite=False, must_be_integer=must_be_integer, **output,
         )  # fmt: skip
