@@ -2567,7 +2567,7 @@ def _reports_overflow() -> bool:
     for value, target in ((1e300, np.float32), (1e300, np.float16), (100000, np.float16)):
         try:
             with np.errstate(over='raise'):
-                np.array([value]).astype(target)
+                _astype(np.array([value]), target)
         except FloatingPointError:
             continue
         return False  # pragma: no cover - NumPy versions that do not report it
@@ -2650,7 +2650,7 @@ def _astype_float(
     with np.errstate(over='ignore'):
         out = _astype(array, dtype)
     floats = cast('npt.NDArray[np.float64]', out)
-    if np.all(np.isfinite(floats)):
+    if np.isfinite(floats).all():
         return out
     finite = np.isfinite(cast('npt.NDArray[np.float64]', array))
     overflowed = np.ma.filled(np.isinf(floats) & finite, fill_value=False)
@@ -2665,6 +2665,12 @@ def _astype_float(
     return out
 
 
+def _any_unmasked(flags: npt.NDArray[np.bool_], /) -> bool:
+    """Return whether an array holds a true element that is not masked."""
+    unmasked: npt.NDArray[np.bool_] = np.ma.filled(flags, fill_value=False)
+    return bool(unmasked.any())
+
+
 def _astype_checked(
     array: npt.NDArray[_AnyScalar], dtype: _DTypeLike, name: str, /
 ) -> npt.NDArray[_AnyScalar]:
@@ -2674,17 +2680,18 @@ def _astype_checked(
     if kind not in 'fiucmM' or target not in ('i', 'u', 'f'):
         return _astype(array, dtype)
     if kind in 'mM':
-        times = cast('npt.NDArray[np.timedelta64]', array)
-        if np.any(np.ma.filled(np.isnat(times), fill_value=False)):
+        counts = array.view(np.dtype(np.int64).newbyteorder(array.dtype.byteorder))
+        # NumPy stores NaT as the smallest integer
+        if _any_unmasked(counts == -(2**63)):
             msg = f'{name} values must not be NaT to have dtype {_dtype_of(dtype).name}.'
             raise ValueError(msg)
-        counts = array.view(np.dtype(np.int64).newbyteorder(array.dtype.byteorder))
         array = counts.copy(order='K')
     elif kind == 'c':
-        if np.any(np.ma.filled(array.imag != 0, fill_value=False)):
+        numbers = cast('npt.NDArray[np.complex128]', array)
+        if _any_unmasked(numbers.imag != 0):
             msg = f'{name} values must all be real to have dtype {_dtype_of(dtype).name}.'
             raise ValueError(msg)
-        array = cast('npt.NDArray[_AnyScalar]', array.real.copy(order='K'))
+        array = numbers.real.copy(order='K')
     if target != 'f':
         return _astype_integer(array, dtype, name)
     held = _kind_and_limits(array.dtype)[1]
