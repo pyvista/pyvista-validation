@@ -565,9 +565,6 @@ def check_nonnegative(array: _ArrayT, /, *, name: str = 'Array') -> _ArrayT:
 def _validate_real_value(scalar: float | _Scalar, name: str = 'Value') -> npt.NDArray[_Scalar]:
     """Cast a real scalar to a 0-D array, raising if it is not a real number."""
     valid_scalar: npt.NDArray[_Scalar] = _cast_to_numpy(scalar)
-    if type(scalar) is float or _is_int64(scalar):
-        # A Python number NumPy reads as float64 or a signed integer is a real 0-D array
-        return valid_scalar
     check_shape(valid_scalar, (), name=name)
     check_real(valid_scalar, name=name)
     return valid_scalar
