@@ -577,7 +577,7 @@ def check_greater_than(
     ------
     ValueError
         If not all array elements are greater than (or equal to if
-        ``strict=True``) the specified value.
+        ``strict=False``) the specified value.
 
     See Also
     --------
@@ -640,7 +640,7 @@ def check_less_than(
     ------
     ValueError
         If not all array elements are less than (or equal to if
-        ``strict=True``) the specified value.
+        ``strict=False``) the specified value.
 
     See Also
     --------
