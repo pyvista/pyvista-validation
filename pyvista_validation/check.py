@@ -628,7 +628,7 @@ def _range_bounds(rng: VectorLikeFloat, /) -> tuple[float | _Scalar, float | _Sc
     rng_ = rng if isinstance(rng, np.ndarray) else _range_array(rng)
     check_shape(rng_, 2, name='Range')
     check_sorted(rng_, name='Range')
-    if rng_ is rng or rng_.dtype.char != 'd':
+    if rng_ is rng:
         return rng_.item(0), rng_.item(1)
     low, high = _bounds_as_given(rng, rng_)
     if low > high:
@@ -674,7 +674,7 @@ def _bounds_as_given(
 
 def _integer_as_given(given: object, bound: float, /, *, always: bool) -> float:
     """Return a bound read from an array, or the integer it was given as if that differs."""
-    if isinstance(given, (int, np.integer)) and not isinstance(given, bool):
+    if isinstance(given, (int, np.integer)):
         whole = int(given)
         return whole if always or whole != bound else bound
     return bound

@@ -3026,6 +3026,11 @@ def test_range_rejects_a_value_that_only_rounding_puts_inside(array, rng):
         check_range(array, rng)
 
 
+def test_range_keeps_a_numpy_integer_beside_a_float_exact():
+    with pytest.raises(ValueError, match=f'less than or equal to {2**64 - 2}'):
+        check_range(np.array([2**64 - 1], np.uint64), [0.5, np.uint64(2**64 - 2)])
+
+
 def test_unsigned_range_rejects_a_value_that_only_rounding_puts_inside():
     match = 'must all be less than or equal to 18446744073709551614.'
     with pytest.raises(ValueError, match=match):
