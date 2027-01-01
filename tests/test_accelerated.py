@@ -1095,7 +1095,7 @@ def lossy_arrays(dtype):
         try:
             with np.errstate(over='ignore'):
                 array = np.array([value], dtype=dtype)
-        except (OverflowError, ValueError):
+        except (OverflowError, ValueError, DeprecationWarning):
             continue
         if dtype.kind != 'b' or value in (0, 1):
             arrays.append(array)
@@ -1144,7 +1144,7 @@ def test_float_dtype_out_agrees_on_every_layout(value, dtype_out, pure):
         np.array([('a', value)] * 3, dtype='S1,f8')['f1'],
         tiled, np.asfortranarray(tiled), tiled[:, ::2], np.broadcast_to(value, (3, 2)), last,
         middle, NdarraySubclass(tiled), np.asfortranarray(middle.reshape(3, -1)),
-        tiled.astype('>f8'), np.float64(value), np.array(value),
+        tiled.astype('>f8'), np.array([3 + 2**-45], '>f8'), np.float64(value), np.array(value),
     ]  # fmt: skip
     for array in arrays:
         assert_same(
