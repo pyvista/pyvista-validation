@@ -456,6 +456,7 @@ passes('check_length min and max: array', pv.check_length, ARRAY, min_length=1, 
 passes('check_length must_be_1d: array', pv.check_length, ARRAY, exact_length=3, must_be_1d=True)
 passes('check_length allow_scalar: float', pv.check_length, 1.5, exact_length=1, allow_scalar=True)
 passes('check_length: 2-d array', pv.check_length, MATRIX, exact_length=2)
+passes('check_length exact_length: array', pv.check_length, ARRAY, exact_length=3)
 fails(
     'check_length exact_length: tuple of another length', pv.check_length, VECTOR, exact_length=2
 )

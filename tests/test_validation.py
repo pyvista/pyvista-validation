@@ -3322,3 +3322,49 @@ def test_cast_to_tuple_of_sequences_and_objects():
         _cast_to_tuple(np.array([1, 2], dtype=object))
     with pytest.raises(TypeError, match='Object arrays are not supported'):
         _cast_to_tuple(np.array([[1, None]], dtype=object))
+
+
+@pytest.mark.parametrize('sized', [[1, 2, 3], (1, 2, 3), 'abc', np.zeros((3, 2)), range(3)])
+def test_check_length_with_one_exact_length(sized):
+    assert check_length(sized, exact_length=3) is sized
+    assert check_length(sized, 3) is sized
+    for wrong in (2, 0, -3, 2**63 - 1, 2**63, 2**70):
+        match = f'Array must have a length equal to any of: {wrong}. Got length 3 instead.'
+        with pytest.raises(ValueError, match=re.escape(match)):
+            check_length(sized, exact_length=wrong)
+
+
+def test_check_length_with_exact_lengths_that_are_not_python_ints():
+    assert check_length([1, 2, 3], exact_length=3.0) == [1, 2, 3]
+    assert check_length([1, 2, 3], exact_length=np.int64(3)) == [1, 2, 3]
+    assert check_length([1], exact_length=True) == [1]
+    with pytest.raises(ValueError, match='any of: True'):
+        check_length([1, 2, 3], exact_length=True)
+    with pytest.raises(ValueError, match='integer-like'):
+        check_length([1, 2, 3], exact_length=2.5)
+    with pytest.raises(TypeError):
+        check_length([1, 2, 3], exact_length='3')
+
+
+@pytest.mark.parametrize(
+    ('array', 'ndim'),
+    [(1.5, 0), ([1, 2], 1), (np.eye(3), 2), (np.zeros((1, 2, 3)), 3), ([[]], 2), ('abc', 0)],
+)
+def test_check_ndim_with_one_number_of_dimensions(array, ndim):
+    assert check_ndim(array, ndim) is array
+    for wrong in (ndim + 1, -1, 2**63 - 1, 2**63):
+        match = f'x has the incorrect number of dimensions. Got {ndim}, expected {wrong}.'
+        with pytest.raises(ValueError, match=re.escape(match)):
+            check_ndim(array, wrong, name='x')
+
+
+def test_check_ndim_rejects_what_is_not_an_array_or_a_number_of_dimensions():
+    with pytest.raises(TypeError, match='Object arrays are not supported'):
+        check_ndim(np.array([1], dtype=object), 1)
+    with pytest.raises(ValueError, match='Input cannot be cast'):
+        check_ndim([[1, 2], [3]], 1)
+    with pytest.raises(TypeError, match="ndim has incorrect dtype of 'bool'"):
+        check_ndim(np.eye(3), True)
+    with pytest.raises(TypeError, match="ndim has incorrect dtype of 'float64'"):
+        check_ndim(np.eye(3), 1.0)
+    assert check_ndim(np.eye(3), 2.0) is not None

@@ -902,3 +902,80 @@ def test_integer_dtype_out_agrees(dtype_out, output, must_be_integer, pure):
             pyvista_validation.validate_array, pure.validate_array, values,
             dtype_out=dtype_out, must_be_finite=False, must_be_integer=must_be_integer, **output,
         )  # fmt: skip
+
+
+def ordered_inputs():
+    """Return arrays in and out of strict order, at sizes on both sides of the order test."""
+    threshold = pyvista_validation.check._MIN_SIZE_TO_TEST_ORDER
+    inputs = {}
+    for size in (4, threshold - 2, threshold, threshold + 2):
+        for dtype in ('i2', 'i8', 'u8', 'f4', 'f8', '>f8', '>i4'):
+            ascending = np.arange(size).astype(dtype)
+            repeated = ascending.copy()
+            repeated[-1] = repeated[-2]
+            inputs[f'{dtype} {size} ascending'] = ascending
+            inputs[f'{dtype} {size} descending'] = ascending[::-1]
+            inputs[f'{dtype} {size} repeated'] = repeated
+            inputs[f'{dtype} {size} shuffled'] = np.random.default_rng(0).permutation(ascending)
+            inputs[f'{dtype} {size} 2-d'] = ascending.reshape(2, -1)
+            inputs[f'{dtype} {size} 2-d Fortran'] = np.asfortranarray(ascending.reshape(2, -1))
+            inputs[f'{dtype} {size} 3-d'] = ascending.reshape(2, 1, -1)
+            if ascending.dtype.kind == 'f':
+                for index in (0, -1):
+                    one = ascending.copy()
+                    one[index] = np.nan
+                    two = one.copy()
+                    two[1] = np.nan
+                    inputs[f'{dtype} {size} nan at {index}'] = one
+                    inputs[f'{dtype} {size} two nan, one at {index}'] = two
+                zeros = ascending.copy()
+                zeros[:2] = [-0.0, 0.0]
+                inputs[f'{dtype} {size} zeros of both signs'] = zeros
+    inputs['0-d int'] = np.array(3)
+    inputs['0-d float'] = np.array(2.5)
+    inputs['empty int'] = np.array([], dtype=int)
+    inputs['empty 2-d'] = np.zeros((3, 0))
+    inputs['uint64 extremes'] = np.array([0, 2**63, 2**64 - 1], dtype=np.uint64)
+    inputs['int64 extremes'] = np.array([-(2**63), 0, 2**63 - 1])
+    inputs['int list'] = [1, 2, 3]
+    inputs['float tuple'] = (1.0, 2.0, 3.0)
+    inputs['nested list'] = [[1, 2, 3], [4, 5, 6]]
+    return inputs
+
+
+ORDERED_INPUTS = ordered_inputs()
+
+
+@pytest.mark.parametrize('array', ORDERED_INPUTS.values(), ids=ORDERED_INPUTS)
+def test_checks_of_ordered_and_integer_input_agree(array, pure):
+    fast = pyvista_validation
+    for equal_nan in (True, False):
+        assert_same(fast.check_unique, pure.check_unique, array, equal_nan=equal_nan)
+    for strict in (True, False):
+        assert_same(fast.check_integer, pure.check_integer, array, strict=strict)
+        for value in (0, -1, 1, 2.5, 2**63 - 1, -(2**63), 2**63, np.inf, np.nan):
+            assert_same(
+                fast.check_greater_than, pure.check_greater_than, array, value, strict=strict
+            )
+            assert_same(fast.check_less_than, pure.check_less_than, array, value, strict=strict)
+        for axis in (-1, 0, 1, None):
+            assert_same(fast.check_sorted, pure.check_sorted, array, axis=axis, strict=strict)
+            assert_same(
+                fast.check_sorted, pure.check_sorted, array, axis=axis, strict=strict,
+                ascending=False,
+            )  # fmt: skip
+    for number in (0, 1, 2, 3, 4, 2**63 - 1, 2**63):
+        assert_same(fast.check_ndim, pure.check_ndim, array, number)
+        assert_same(fast.check_length, pure.check_length, array, number, allow_scalar=True)
+        assert_same(fast.validate_array, pure.validate_array, array, must_have_length=number)
+        assert_same(fast.validate_array, pure.validate_array, array, must_have_ndim=number)
+    for shape in (3, (2, -1), (), [(4,), (-1, 3)]):
+        assert_same(fast.check_shape, pure.check_shape, array, shape)
+    for kwargs in (
+        {'to_tuple': True},
+        {'to_tuple': True, 'dtype_out': float},
+        {'must_be_integer': True},
+        {'must_be_unique': True, 'must_be_sorted': {'strict': True}},
+        {'must_be_in_range': [0, 2**63 - 1], 'strict_lower_bound': True},
+    ):
+        assert_same(fast.validate_array, pure.validate_array, array, **kwargs)

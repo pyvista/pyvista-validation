@@ -827,12 +827,6 @@ def check_shape(
            [0., 0., 1.]])
 
     """
-
-    def _shape_is_allowed(a: _Shape, b: _Shape) -> bool:
-        # a: array's actual shape
-        # b: allowed shape (may have -1)
-        return len(a) == len(b) and all(map(lambda x, y: True if x == y else y == -1, a, b))
-
     if not isinstance(shape, list):
         shape = [shape]
 
@@ -920,18 +914,21 @@ def check_ndim(
     1
 
     """
-    ndim_ = np.atleast_1d(_cast_to_numpy(ndim))
-    array_ndim = _cast_to_numpy(array).ndim
-    if array_ndim not in ndim_:
-        check_ndim(ndim, [0, 1], name='ndim')
-        check_integer(ndim_, strict=True, name='ndim')
-        expected = f'{ndim}' if len(ndim_) == 1 else f'one of {ndim}'
-        msg = (
-            f'{name} has the incorrect number of dimensions. '
-            f'Got {array_ndim}, expected {expected}.'
-        )
-        raise ValueError(msg)
-    return array
+    if _is_int64(ndim):
+        array_ndim = _cast_to_numpy(array).ndim
+        if array_ndim == ndim:
+            return array
+        ndim_ = np.atleast_1d(_cast_to_numpy(ndim))
+    else:
+        ndim_ = np.atleast_1d(_cast_to_numpy(ndim))
+        array_ndim = _cast_to_numpy(array).ndim
+        if array_ndim in ndim_:
+            return array
+    check_ndim(ndim, [0, 1], name='ndim')
+    check_integer(ndim_, strict=True, name='ndim')
+    expected = f'{ndim}' if len(ndim_) == 1 else f'one of {ndim}'
+    msg = f'{name} has the incorrect number of dimensions. Got {array_ndim}, expected {expected}.'
+    raise ValueError(msg)
 
 
 # fmt: off
@@ -1496,8 +1493,12 @@ def check_length(
         check_shape(cast('_ArrayLikeOrScalar', sized), shape=(-1))
     array_len = len(cast('Sized', sized))
     if exact_length is not None:
-        check_integer(exact_length, name="'exact_length'")
-        if array_len not in np.atleast_1d(_cast_to_numpy(exact_length)):
+        if _is_int64(exact_length):
+            differs = array_len != exact_length
+        else:
+            check_integer(exact_length, name="'exact_length'")
+            differs = array_len not in np.atleast_1d(_cast_to_numpy(exact_length))
+        if differs:
             msg = (
                 f'{name} must have a length equal to any of: {exact_length}. '
                 f'Got length {array_len} instead.'
@@ -1518,6 +1519,16 @@ def check_length(
     return sized_input
 
 
+def _shape_is_allowed(a: _Shape, b: _Shape) -> bool:
+    """Return whether an array's shape matches an allowed shape, where -1 is any size."""
+    return len(a) == len(b) and all(map(lambda x, y: True if x == y else y == -1, a, b))
+
+
+def _is_valid_dim(d: object) -> bool:
+    """Return whether an object is an integer that a shape allows for a dimension."""
+    return isinstance(d, int) and d >= -1
+
+
 def _validate_shape_value(shape: _ShapeLike | None) -> _Shape:
     """Validate shape-like input and return its tuple representation."""
     if shape is None:
@@ -1528,9 +1539,6 @@ def _validate_shape_value(shape: _ShapeLike | None) -> _Shape:
         raise TypeError(msg)
     if shape in [(), (-1,), (1,), (3,), (2,), (1, 3), (-1, 3)]:
         return shape
-
-    def _is_valid_dim(d: object) -> bool:
-        return isinstance(d, int) and d >= -1
 
     if _is_valid_dim(shape):
         return (cast('int', shape),)
