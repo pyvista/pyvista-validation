@@ -2454,22 +2454,14 @@ def _check_integer_fits(
     if math.isnan(low):
         msg = f'{name} values must not be NaN to have dtype {_dtype_of(dtype).name}.'
         raise ValueError(msg)
-    _check_within(_truncated(low), _truncated(high), limits, dtype, name)
-
-
-def _check_within(
-    low: float, high: float, limits: _Limits, dtype: _DTypeLike, name: str, /
-) -> None:
-    """Raise if the smallest or largest value is beyond the limits of an integer ``dtype``."""
-    lowest, highest = limits
-    if low < lowest or high > highest:
-        limit = (
-            f'greater than or equal to {lowest}'
-            if low < lowest
-            else f'less than or equal to {highest}'
-        )
-        msg = f'{name} values must all be {limit} to have dtype {_dtype_of(dtype).name}.'
-        raise ValueError(msg)
+    # A float above -1 truncates to 0, which an unsigned dtype holds
+    limit = (
+        f'greater than or equal to {lowest}'
+        if low <= lowest - 1
+        else f'less than or equal to {highest}'
+    )
+    msg = f'{name} values must all be {limit} to have dtype {_dtype_of(dtype).name}.'
+    raise ValueError(msg)
 
 
 def _reread_integers(
@@ -2500,13 +2492,13 @@ def _reread_integers(
     if integers.shape != array.shape:
         integers = np.broadcast_to(integers, array.shape).copy()
     # An integer that wrapped or lost a fraction reads as another float
-    if not np.array_equal(integers.astype(np.float64), array):
-        return None
-    if high > highest:
+    changed = not np.array_equal(integers.astype(np.float64), array)
+    if not changed and high > highest:
         # NumPy 1.23 casts a float one above the largest integer to that integer
         items = cast('list[int]', _tolist(_asarray_any(arr, object).ravel()))
-        if any(int(item) > highest for item in items):
-            return None
+        changed = any(int(item) > highest for item in items)
+    if changed:
+        return None
     return cast('npt.NDArray[_AnyScalar]', integers)
 
 
@@ -2527,11 +2519,6 @@ def _span(array: npt.NDArray[np.generic[object]], /) -> tuple[float, float]:
             return math.nan, math.nan
         return min(values), max(values)
     return np.min(numbers).item(), np.max(numbers).item()
-
-
-def _truncated(number: float, /) -> float:
-    """Return a float rounded toward zero, exactly when it is finite."""
-    return int(number) if math.isfinite(number) else number
 
 
 def _exact_integers(
