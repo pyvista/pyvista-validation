@@ -101,6 +101,92 @@ static int read_range(PyObject *const *a, values_spec *spec)
     return 1;
 }
 
+/* Whether a float64 array made from a list or tuple may hold integers beyond int64, which
+ * Python returns exactly in a list or tuple. */
+static int may_hold_huge_integers(PyObject *input, PyArrayObject *array)
+{
+    if (!(PyList_Check(input) || PyTuple_Check(input)) || PyArray_TYPE(array) != NPY_DOUBLE ||
+        PyArray_SIZE(array) == 0) {
+        return 0;
+    }
+    values_spec spec = {0, 0, 0, 1, 1};
+    spec.low.kind = spec.high.kind = BOUND_DOUBLE;
+    spec.low.d = -ldexp(1.0, 63);
+    spec.high.d = ldexp(1.0, 63);
+    spec.strict_low = spec.strict_high = 1;
+    return values_ok(array, &spec) != 1;
+}
+
+/* Whether every element of `array`, made from `input`, leaves through a cast to `dtype` as
+ * NumPy casts it: 1, or 0 when an integer `dtype` cannot hold an element, the input may hold
+ * integers that only Python keeps exact, or the check is left to Python. */
+static int integer_cast_ok(PyObject *input, PyArrayObject *array, PyObject *dtype)
+{
+    if (dtype == (PyObject *)&PyFloat_Type) {
+        return 1;
+    }
+    PyArray_Descr *descr = NULL;
+    if (!PyArray_DescrConverter(dtype, &descr)) {
+        PyErr_Clear();
+        return 0;
+    }
+    int to = descr->type_num, from = PyArray_TYPE(array);
+    int bits = 8 * (int)PyDataType_ELSIZE(descr);
+    Py_DECREF(descr);
+    if (!PyTypeNum_ISINTEGER(to) || !(PyTypeNum_ISINTEGER(from) || PyTypeNum_ISFLOAT(from)) ||
+        PyArray_SIZE(array) == 0 || PyArray_CanCastSafely(from, to)) {
+        return 1;
+    }
+    int is_unsigned = PyTypeNum_ISUNSIGNED(to);
+    /* Only uint64 holds integers that a float64 array made from a sequence may have rounded */
+    if (is_unsigned && bits == 64 && may_hold_huge_integers(input, array)) {
+        return 0;
+    }
+    values_spec spec = {0, 0, 0, 1, 1};
+    if (PyTypeNum_ISFLOAT(from)) {
+        /* A float must be a whole number strictly inside the integers one step outside */
+        spec.integer = 1;
+        double span = ldexp(1.0, is_unsigned ? bits : bits - 1);
+        spec.low.kind = spec.high.kind = BOUND_DOUBLE;
+        spec.low.d = is_unsigned ? -1.0 : (bits == 64 ? -span : -span - 1.0);
+        spec.strict_low = is_unsigned || bits != 64;
+        spec.high.d = span;
+        spec.strict_high = 1;
+    }
+    else {
+        spec.low.kind = BOUND_INT;
+        spec.low.i = is_unsigned ? 0 : -(npy_int64)(((npy_uint64)1 << (bits - 1)) - 1) - 1;
+        if (is_unsigned && bits == 64) {
+            spec.high.kind = BOUND_UINT;
+            spec.high.u = NPY_MAX_UINT64;
+        }
+        else {
+            spec.high.kind = BOUND_INT;
+            spec.high.i = (npy_int64)(((npy_uint64)1 << (is_unsigned ? bits : bits - 1)) - 1);
+        }
+    }
+    return values_ok(array, &spec) == 1;
+}
+
+/* Whether integer_cast_ok checks that every value of the array is a whole number. */
+static int cast_checks_whole(PyArrayObject *array, PyObject *dtype)
+{
+    if (!PyTypeNum_ISFLOAT(PyArray_TYPE(array)) || dtype == (PyObject *)&PyFloat_Type) {
+        return 0;
+    }
+    if (dtype == (PyObject *)&PyLong_Type) {
+        return 1;
+    }
+    PyArray_Descr *descr = NULL;
+    if (!PyArray_DescrConverter(dtype, &descr)) {
+        PyErr_Clear();
+        return 0;
+    }
+    int whole = PyTypeNum_ISINTEGER(descr->type_num);
+    Py_DECREF(descr);
+    return whole;
+}
+
 /* validate_array of small input as a list, tuple or number, without an array: a new
  * reference, NULL with no error set for a call that goes through NumPy instead, or NULL
  * with the error set when memory runs out. */
@@ -161,13 +247,16 @@ static PyObject *small_core(PyObject *const *a, small *s, values_spec *spec, int
 
     int integer = s->integer;
     if (to_int) {
-        /* Within int32 every platform's `int` holds the value and truncation is defined */
+        /* Within int32 every platform's `int` holds a whole number */
         for (npy_intp k = 0; k < s->n; k++) {
             if (!(s->d[k] > -2147483649.0 && s->d[k] < 2147483648.0)) {
                 return NULL;
             }
             if (!integer) {
                 s->i[k] = (npy_int64)s->d[k];
+                if ((double)s->i[k] != s->d[k]) {
+                    return NULL;
+                }
             }
         }
         integer = 1;
@@ -329,6 +418,10 @@ static PyObject *array_core(PyObject *const *a)
     if (GIVEN(a[A_RANGE]) && !read_range(a, &spec)) {
         DECLINE;
     }
+    /* The cast to an integer dtype_out checks for whole numbers itself */
+    if (spec.integer && GIVEN(a[A_DTYPE_OUT]) && cast_checks_whole(array, a[A_DTYPE_OUT])) {
+        spec.integer = 0;
+    }
     if ((spec.nonnegative || spec.finite || spec.integer || spec.low_set) &&
         values_ok(array, &spec) != 1) {
         DECLINE;
@@ -346,7 +439,15 @@ static PyObject *array_core(PyObject *const *a)
         DECLINE;
     }
 
+    /* Integers beyond int64 leave exactly, which Python does from the sequence itself */
+    if (!GIVEN(a[A_DTYPE_OUT]) && (to_tuple_ || to_list_) &&
+        may_hold_huge_integers(a[A_ARR], array)) {
+        DECLINE;
+    }
     if (GIVEN(a[A_DTYPE_OUT])) {
+        if (!integer_cast_ok(a[A_ARR], array, a[A_DTYPE_OUT])) {
+            DECLINE;
+        }
         PyObject *cast = cast_to(array, a[A_DTYPE_OUT]);
         Py_DECREF(out);
         if (cast == FALLBACK) {

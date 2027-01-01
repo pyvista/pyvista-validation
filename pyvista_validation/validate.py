@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import inspect
 import itertools
+import math
 import reprlib
 import sys
 from typing import TYPE_CHECKING
@@ -22,6 +23,7 @@ from typing import Literal
 from typing import TypedDict
 from typing import cast
 from typing import overload
+import warnings
 
 import numpy as np
 
@@ -33,6 +35,7 @@ from pyvista_validation._cast_array import _is_huge_int
 from pyvista_validation._cast_array import _object_array_error
 from pyvista_validation._cast_array import _to_tuple
 from pyvista_validation._cast_array import _tolist
+from pyvista_validation.check import _dtype_of
 from pyvista_validation.check import _issubdtype
 from pyvista_validation.check import check_contains
 from pyvista_validation.check import check_finite
@@ -103,6 +106,9 @@ if TYPE_CHECKING:
     from pyvista_validation._typing import _ToTupleStr
 
     from .check import _ShapeLike
+
+    # The smallest and largest value of an integer dtype, then the nearest floats outside them
+    _Limits: TypeAlias = tuple[int, int]
 
     # Everything a validate function can return, by function, for calls whose output mode
     # is not known statically.
@@ -787,10 +793,13 @@ def validate_array(
 
     dtype_out : DTypeLike, optional
         Set the data-type of the returned array. By default, the
-        ``dtype`` is inferred from the input data. Unsigned values that a
-        signed integer type cannot hold raise a ``ValueError``. With the
-        builtin ``int`` and ``to_list`` or ``to_tuple``, integers beyond 64
-        bits are returned unchanged.
+        ``dtype`` is inferred from the input data. Real values that an
+        integer type cannot hold, including NaN and fractional values,
+        raise a ``ValueError``. With ``to_list`` or ``to_tuple`` and either
+        no ``dtype_out`` or the builtin ``int``, a single integer beyond 64
+        bits and a sequence of integers that no one integer type holds are
+        returned unchanged. Value checks on such a sequence compare the
+        ``float64`` values NumPy reads.
 
     as_any : bool, default: True
         Allow subclasses of ``np.ndarray`` to pass through. Otherwise, a
@@ -890,8 +899,19 @@ def validate_array(
         check_finite(numeric, name=name)
     if must_be_nonnegative:
         check_nonnegative(numeric, name=name)
+    whole = None
     if must_be_integer:
-        check_integer(numeric, strict=False, name=name)
+        # A float array that casts unchanged to an integer dtype_out holds whole numbers
+        if (
+            type(arr_out) is np.ndarray
+            and numeric.dtype.kind == 'f'
+            and dtype_out is not None
+            and dtype_out is not float
+            and (dtype_out is int or _integer_limits(dtype_out) is not None)
+        ):
+            whole = _astype_same_value(arr_out, dtype_out)
+        if whole is None:
+            check_integer(numeric, strict=False, name=name)
     if must_be_in_range is not None:
         check_range(
             numeric,
@@ -915,13 +935,35 @@ def validate_array(
             raise _object_array_error(arr)
         listed: object = np.full(arr_out.shape, arr, dtype=object).tolist()
         return cast('_AnyArrayOut', _to_tuple(listed) if to_tuple else listed)
+    exact = None
+    # Only a sequence that starts with an integer can hold integers NumPy read as floats
+    if (
+        isinstance(arr, (list, tuple))
+        and arr
+        and type(arr[0]) is not float
+        and arr_out.dtype.char == 'd'
+        and (to_tuple or to_list if dtype_out is None else _integer_limits(dtype_out) is not None)
+    ):
+        exact = _exact_integers(arr, arr_out, reshape_to)
+    if exact is not None and (to_tuple or to_list) and (dtype_out is None or dtype_out is int):
+        return cast('_AnyArrayOut', _to_tuple(exact) if to_tuple else exact)
+    if exact is not None and dtype_out is not None:
+        arr_out = _integer_array(exact, dtype_out, name)
     # A list or tuple of an unsigned array already holds Python ints
-    if dtype_out is not None and not (
+    elif dtype_out is not None and not (
         dtype_out is int and arr_out.dtype.kind == 'u' and (to_tuple or to_list)
     ):
-        _check_unsigned_fits(arr_out, dtype_out, name)
-        # Copy was done earlier, so don't do it again here
-        arr_out = _astype(arr_out, dtype_out)
+        if whole is not None:
+            arr_out = whole
+        elif (
+            dtype_out is not float
+            and arr_out.dtype.kind in 'fiu'
+            and (dtype_out is int or _integer_limits(dtype_out) is not None)
+        ):
+            arr_out = _astype_integer(arr_out, dtype_out, name)
+        else:
+            # Copy was done earlier, so don't do it again here
+            arr_out = _astype(arr_out, dtype_out)
     if to_tuple:
         return _cast_to_tuple(arr_out)
     if to_list:
@@ -1975,8 +2017,8 @@ def validate_arrayN_unsigned(  # noqa: N802
     _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_be_integer', True)
     _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_be_nonnegative', True)
 
-    # A value above what the output dtype can hold would otherwise wrap around
-    limit = _integer_max(cast('_DTypeLike', dtype_out))
+    # Report a value above what the output dtype can hold as a range error
+    limit = cast('_Limits', _integer_limits(cast('_DTypeLike', dtype_out)))[1]
     user_range = kwargs.get('must_be_in_range')
     rng = _cast_to_numpy([0, limit] if user_range is None else user_range)
     kwargs['must_be_in_range'] = [rng.item(0), min(rng.item(1), limit)]
@@ -2264,34 +2306,217 @@ def _changes_shape(shape: tuple[int, ...], reshape_to: object, /) -> bool:
     return not same or 0 in reshape_to
 
 
-def _integer_max(dtype: _DTypeLike, /) -> int:
-    """Return the largest value an integer dtype holds, typing what NumPy leaves as ``Any``."""
-    return int(np.iinfo(cast('type[np.integer[Any]]', dtype)).max)
+# The first integer that ``int64`` cannot hold, as the float NumPy reads it as.
+_FIRST_BEYOND_INT64 = 2.0**63
 
 
-def _asarray_any(obj: object, /) -> npt.NDArray[np.generic[object]]:
+def _asarray_any(
+    obj: object, dtype: type[object] | None = None, /
+) -> npt.NDArray[np.generic[object]]:
     """Convert any object to an array, typing what NumPy leaves as ``Any``."""
-    return cast('npt.NDArray[np.generic[object]]', np.asarray(obj))
+    return cast('npt.NDArray[np.generic[object]]', np.asarray(obj, dtype=dtype))
 
 
-def _check_unsigned_fits(
-    array: npt.NDArray[np.generic[object]], dtype: _DTypeLike, name: str, /
+# The most elements whose extremes are quicker to find in Python than with NumPy.
+_FEW = 32
+
+
+_INTEGER_LIMITS: dict[object, _Limits | None] = {}
+
+
+def _integer_limits(dtype: _DTypeLike, /) -> _Limits | None:
+    """Return the limits of an integer dtype, or None for any other dtype."""
+    try:
+        return _INTEGER_LIMITS[dtype]
+    except KeyError:
+        limits = _INTEGER_LIMITS[dtype] = _uncached_integer_limits(dtype)
+        return limits
+    except TypeError:
+        return _uncached_integer_limits(dtype)
+
+
+def _dtype(dtype: _DTypeLike, /) -> np.dtype[np.generic[object]]:
+    """Return a dtype-like object as a dtype, typing what NumPy leaves as ``Any``."""
+    return np.dtype(dtype)
+
+
+def _uncached_integer_limits(dtype: _DTypeLike, /) -> _Limits | None:
+    """Return the limits of an integer dtype, or None for any other dtype."""
+    try:
+        resolved = _dtype(dtype)
+    except TypeError:
+        return None
+    if resolved.kind not in 'iu':
+        return None
+    bits = 8 * resolved.itemsize
+    highest = (1 << bits) - 1 if resolved.kind == 'u' else (1 << (bits - 1)) - 1
+    lowest = 0 if resolved.kind == 'u' else -highest - 1
+    return lowest, highest
+
+
+def _check_integer_fits(
+    array: npt.NDArray[np.generic[object]],
+    limits: _Limits,
+    dtype: _DTypeLike,
+    name: str,
+    /,
 ) -> None:
-    """Raise if an unsigned array holds a value that a signed integer ``dtype`` cannot."""
-    if array.dtype.kind != 'u' or not array.size:
+    """Raise if a real array holds NaN or a value beyond the limits of an integer ``dtype``."""
+    lowest, highest = limits
+    low, high = _span(array)
+    # Anything strictly inside the next integers is within range
+    if lowest - 1 < low <= high < highest + 1:
         return
-    out: np.dtype[np.generic[object]] = np.dtype(dtype)
-    if out.kind != 'i':
-        return
-    limit = _integer_max(out)
-    if (cast('npt.NDArray[np.unsignedinteger]', array) > limit).any():
-        msg = f'{name} values must all be less than or equal to {limit} to have dtype {out.name}.'
+    if math.isnan(low):
+        msg = f'{name} values must not be NaN to have dtype {_dtype_of(dtype).name}.'
         raise ValueError(msg)
+    _check_within(_truncated(low), _truncated(high), limits, dtype, name)
+
+
+def _check_within(
+    low: float, high: float, limits: _Limits, dtype: _DTypeLike, name: str, /
+) -> None:
+    """Raise if the smallest or largest value is beyond the limits of an integer ``dtype``."""
+    lowest, highest = limits
+    if low < lowest or high > highest:
+        limit = (
+            f'greater than or equal to {lowest}'
+            if low < lowest
+            else f'less than or equal to {highest}'
+        )
+        msg = f'{name} values must all be {limit} to have dtype {_dtype_of(dtype).name}.'
+        raise ValueError(msg)
+
+
+def _integer_array(exact: object, dtype: _DTypeLike, name: str, /) -> npt.NDArray[_AnyScalar]:
+    """Return nested lists of Python integers as an array of an integer dtype that holds them."""
+    items = cast('npt.NDArray[_AnyScalar]', _asarray_any(exact, object))
+    flat = cast('list[int]', _tolist(items.ravel()))
+    _check_within(min(flat), max(flat), cast('_Limits', _integer_limits(dtype)), dtype, name)
+    return _astype(items, dtype)
+
+
+def _flat(
+    array: npt.NDArray[np.generic[object]], /
+) -> np.ndarray[tuple[int], np.dtype[np.float64]]:
+    """Return a real array as one dimension, typed as floats."""
+    flat = array if array.ndim == 1 else array.ravel()
+    return cast('np.ndarray[tuple[int], np.dtype[np.float64]]', flat)
+
+
+def _span(array: npt.NDArray[np.generic[object]], /) -> tuple[float, float]:
+    """Return the smallest and largest element of a real array, NaN for both if it holds one."""
+    numbers = cast('npt.NDArray[np.float64]', array)
+    if array.size <= _FEW and type(array) is np.ndarray:
+        values = _flat(array).tolist()
+        if math.isnan(sum(values)) and any(math.isnan(value) for value in values):
+            return math.nan, math.nan
+        return min(values), max(values)
+    return np.min(numbers).item(), np.max(numbers).item()
+
+
+def _truncated(number: float, /) -> float:
+    """Return a float rounded toward zero, exactly when it is finite."""
+    return int(number) if math.isfinite(number) else number
+
+
+def _exact_integers(
+    arr: object,
+    array: npt.NDArray[np.generic[object]],
+    reshape_to: int | tuple[int, ...] | None,
+    /,
+) -> object:
+    """Return nested lists of the integers of a sequence that NumPy read as floats, or None."""
+    if not array.size:
+        return None
+    low, high = _span(array)
+    if -_FIRST_BEYOND_INT64 < low <= high < _FIRST_BEYOND_INT64 or math.isnan(low):
+        return None
+    items = cast('npt.NDArray[_AnyScalar]', _asarray_any(arr, object))
+    flat = cast('list[object]', _tolist(items.ravel()))
+    if not all(isinstance(item, (int, np.integer)) for item in flat):
+        return None
+    integers = cast('npt.NDArray[_AnyScalar]', np.empty(items.size, dtype=object))
+    integers[:] = [int(cast('int', item)) for item in flat]
+    shaped = integers.reshape(items.shape)
+    if reshape_to is not None:
+        shaped = shaped.reshape(reshape_to)
+    return _tolist(np.broadcast_to(shaped, array.shape))
 
 
 def _astype(array: npt.NDArray[_AnyScalar], dtype: _DTypeLike, /) -> npt.NDArray[_AnyScalar]:
     """Cast an array to a dtype without copying, typing what NumPy leaves as ``Any``."""
     return cast('npt.NDArray[_AnyScalar]', array.astype(dtype, copy=False))
+
+
+def _supports_same_value() -> bool:
+    """Return whether NumPy casts with ``casting='same_value'`` and rejects without a warning."""
+    try:
+        np.empty(0).astype(int, casting='same_value')
+    except (TypeError, ValueError):
+        return False
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            np.array([2.0**63]).astype(np.int64, casting='same_value')
+    except ValueError:
+        return True
+    except RuntimeWarning:
+        return False
+    return False
+
+
+_SAME_VALUE = _supports_same_value()
+
+
+def _astype_same_value(
+    array: npt.NDArray[_AnyScalar], dtype: _DTypeLike, /
+) -> npt.NDArray[_AnyScalar] | None:
+    """Cast a real array to an integer dtype without copying, or return None if a value changes."""
+    source = array.dtype
+    # NumPy checks only native byte order, and rejects whole float16 values
+    if (
+        _SAME_VALUE
+        and type(array) is np.ndarray
+        and source.isnative
+        and (source.kind in 'iu' or source.char in 'fd')
+    ):
+        try:
+            out = array.astype(dtype, casting='same_value', copy=False)
+        except ValueError:
+            return None
+        if out.dtype.isnative:
+            return cast('npt.NDArray[_AnyScalar]', out)
+    if not _is_unchanged_as_integer(array, cast('_Limits', _integer_limits(dtype))):
+        return None
+    with np.errstate(invalid='ignore'):
+        return _astype(array, dtype)
+
+
+def _is_unchanged_as_integer(array: npt.NDArray[np.generic[object]], limits: _Limits, /) -> bool:
+    """Return whether every value of a real array is a whole number within integer limits."""
+    if not array.size or (isinstance(array, np.ma.MaskedArray) and not array.count()):
+        return True
+    lowest, highest = limits
+    low, high = _span(array)
+    if not lowest - 1 < low <= high < highest + 1:
+        return False
+    if array.dtype.kind != 'f':
+        return True
+    floats = cast('npt.NDArray[np.float64]', array)
+    return bool(np.all(np.ma.filled(floats == np.trunc(floats), fill_value=True)))
+
+
+def _astype_integer(
+    array: npt.NDArray[_AnyScalar], dtype: _DTypeLike, name: str, /
+) -> npt.NDArray[_AnyScalar]:
+    """Cast a real array to an integer dtype without copying, raising if any value would change."""
+    out = _astype_same_value(array, dtype)
+    if out is not None:
+        return out
+    _check_integer_fits(array, cast('_Limits', _integer_limits(dtype)), dtype, name)
+    msg = f'{name} values must all be integers to have dtype {_dtype_of(dtype).name}.'
+    raise ValueError(msg)
 
 
 def _validate_any(arr: _AnyArrayLikeOrScalar, /, **kwargs: Unpack[_AllKwargs]) -> _AnyArrayOut:

@@ -2743,6 +2743,237 @@ def test_family_validators_return_an_array_of_the_right_shape_itself():
     assert validate_array3((1.0, 2.0, 3.0)).base is None
 
 
+INTEGER_DTYPES = [np.int8, np.int16, np.int32, np.int64, np.uint8, np.uint16, np.uint32, np.uint64]
+
+
+@pytest.mark.parametrize('dtype_out', INTEGER_DTYPES)
+@pytest.mark.parametrize('as_array', [False, True])
+def test_dtype_out_keeps_the_limits_of_an_integer_dtype(dtype_out, as_array):
+    info = np.iinfo(dtype_out)
+    limits = [info.min, info.max]
+    out = validate_array(
+        np.array(limits, dtype=dtype_out) if as_array else limits, dtype_out=dtype_out
+    )
+    assert out.dtype == dtype_out
+    assert out.tolist() == limits
+
+
+BEYOND = [
+    (np.int8, [128], 'less than or equal to 127'),
+    (np.int8, [-129], 'greater than or equal to -128'),
+    (np.int8, np.array([128.0]), 'less than or equal to 127'),
+    (np.int8, np.array([-129.0], dtype=np.float32), 'greater than or equal to -128'),
+    (np.uint8, [-1], 'greater than or equal to 0'),
+    (np.uint8, [256.5], 'less than or equal to 255'),
+    (np.uint8, np.array([-1], dtype=np.int8), 'greater than or equal to 0'),
+    (np.int16, np.array([40000], dtype=np.uint16), 'less than or equal to 32767'),
+    (np.int32, [2**31], 'less than or equal to 2147483647'),
+    (np.int32, [-(2.0**31) - 1], 'greater than or equal to -2147483648'),
+    (np.uint32, np.array([2**32]), 'less than or equal to 4294967295'),
+    (np.int64, [2.0**63], 'less than or equal to 9223372036854775807'),
+    (np.int64, [-(2.0**64)], 'greater than or equal to -9223372036854775808'),
+    (np.int64, np.array([2**63], dtype=np.uint64), 'less than or equal to 9223372036854775807'),
+    (np.uint64, [2.0**64], 'less than or equal to 18446744073709551615'),
+    (np.uint64, [-1], 'greater than or equal to 0'),
+    (int, [1e300], f'less than or equal to {np.iinfo(int).max}'),
+]
+
+
+@pytest.mark.parametrize(('dtype_out', 'values', 'limit'), BEYOND)
+def test_dtype_out_rejects_values_beyond_an_integer_dtype(dtype_out, values, limit):
+    match = f'x values must all be {limit} to have dtype {np.dtype(dtype_out).name}.'
+    with pytest.raises(ValueError, match=re.escape(match)):
+        validate_array(values, dtype_out=dtype_out, name='x')
+    with pytest.raises(ValueError, match=re.escape(match)):
+        validate_array(values, dtype_out=dtype_out, to_list=True, name='x')
+
+
+@pytest.mark.parametrize('dtype_out', [int, np.int8, np.uint64])
+def test_dtype_out_integer_rejects_fractions_and_nan(dtype_out):
+    assert validate_array([0.0, 1.0, 127.0], dtype_out=dtype_out).tolist() == [0, 1, 127]
+    match = 'x values must all be integers to have dtype'
+    for values in ([0.0, 1.9], np.array([127.5]), np.ma.masked_array([1.5, 2.0])):
+        with pytest.raises(ValueError, match=match):
+            validate_array(values, dtype_out=dtype_out, name='x')
+        with pytest.raises(ValueError, match=match):
+            validate_array(values, dtype_out=dtype_out, to_tuple=True, name='x')
+    with pytest.raises(ValueError, match=match):
+        validate_number(1.5, dtype_out=dtype_out, name='x')
+    masked = np.ma.masked_array([1.5, 2.0], mask=[True, False])
+    assert validate_array(masked, dtype_out=dtype_out)[1] == 2
+    match = 'x values must not be NaN to have dtype'
+    with pytest.raises(ValueError, match=match):
+        validate_array([1.0, np.nan], dtype_out=dtype_out, must_be_finite=False, name='x')
+    with pytest.raises(ValueError, match='x values must all be less than or equal to'):
+        validate_array([np.inf], dtype_out=dtype_out, must_be_finite=False, name='x')
+
+
+CHANGED_BY_THE_CAST = [
+    (np.int8, np.array([1.5]), 'x values must all be integers to have dtype int8.'),
+    (np.int8, np.array([300.0]), 'less than or equal to 127 to have dtype int8.'),
+    (np.uint64, np.array([-1]), 'greater than or equal to 0 to have dtype uint64.'),
+    (np.int64, np.array([np.nan]), 'x values must not be NaN to have dtype int64.'),
+    (np.int64, np.array([2.0**63]), 'less than or equal to 9223372036854775807'),
+    (np.uint64, np.array([2.0**64]), 'less than or equal to 18446744073709551615'),
+    (np.int64, np.ma.masked_array([2.0**63, 1.0]), 'less than or equal to 9223372036854775807'),
+    (int, np.array([1.5, 2.0], dtype='>f8'), 'x values must all be integers to have dtype'),
+    (np.int8, np.array([300, 1], dtype='>u2'), 'less than or equal to 127 to have dtype int8.'),
+    ('>i4', [1.5, 2.0], 'x values must all be integers to have dtype int32.'),
+    ('>i2', [70000], 'less than or equal to 32767 to have dtype int16.'),
+    (np.int8, np.array([-128.5], dtype=np.float16), 'x values must all be integers'),
+]
+
+
+@pytest.fixture(params=[True, False])
+def same_value_module(request, monkeypatch):
+    from pyvista_validation import validate as module
+
+    monkeypatch.setattr(module, '_SAME_VALUE', request.param and module._SAME_VALUE)
+    return module
+
+
+@pytest.mark.parametrize(('dtype_out', 'values', 'message'), CHANGED_BY_THE_CAST)
+def test_dtype_out_rejects_any_value_the_cast_would_change(
+    dtype_out, values, message, same_value_module
+):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        same_value_module.validate_array(
+            values, dtype_out=dtype_out, must_be_finite=False, name='x'
+        )
+
+
+UNCHANGED_BY_THE_CAST = [
+    (np.int8, np.array([1.0, 2.0])),
+    (np.uint16, np.array([300])),
+    (np.int32, np.array([40000.0], dtype=np.float16)),
+    ('>i2', np.array([1.0, 2.0], dtype='>f8')),
+    (np.int64, np.array([-(2.0**63), -0.0])),
+    (np.uint8, np.ma.masked_array([1.5, 2.0], mask=[True, False])),
+    (np.int8, np.ma.masked_array([1.5], mask=[True])),
+    (np.int8, np.array([])),
+]
+
+
+@pytest.mark.parametrize(('dtype_out', 'values'), UNCHANGED_BY_THE_CAST)
+def test_dtype_out_keeps_values_the_cast_does_not_change(dtype_out, values, same_value_module):
+    out = same_value_module.validate_array(values, dtype_out=dtype_out)
+    assert out.dtype == np.dtype(dtype_out)
+    assert np.ma.allequal(out, values)
+
+
+def test_must_be_integer_checks_masked_values_with_an_integer_dtype_out():
+    masked = np.ma.masked_array([1.5, 2.0], mask=[True, False])
+    for dtype_out in (None, int):
+        with pytest.raises(ValueError, match=re.escape('x must have integer-like values.')):
+            validate_array(masked, must_be_integer=True, dtype_out=dtype_out, name='x')
+
+
+def test_must_be_integer_with_an_integer_dtype_out(same_value_module):
+    module = same_value_module
+    kwargs = {'must_be_integer': True, 'name': 'x'}
+    out = module.validate_array(np.array([1.0, 2.0]), dtype_out=np.int8, **kwargs)
+    assert out.dtype == np.int8
+    assert out.tolist() == [1, 2]
+    assert module.validate_array((1.0, 2.0), dtype_out=int, to_tuple=True, **kwargs) == (1, 2)
+    exact = module.validate_array([2**63 + 1, 5], dtype_out=np.uint64, **kwargs)
+    assert exact.tolist() == [2**63 + 1, 5]
+    match = 'x must have integer-like values.'
+    with pytest.raises(ValueError, match=match):
+        module.validate_array([1.5, 2.0], dtype_out=int, **kwargs)
+    with pytest.raises(ValueError, match=match):
+        module.validate_array([1.5, 2.0], dtype_out=int, must_be_in_range=[5, 6], **kwargs)
+    with pytest.raises(ValueError, match=match):
+        module.validate_array(np.array([1.5, 2.0], dtype='>f8'), dtype_out=int, **kwargs)
+    with pytest.raises(ValueError, match=match):
+        module.validate_array([1.5, 2.0], dtype_out='>i4', **kwargs)
+    with pytest.raises(ValueError, match='less than or equal to 127 to have dtype int8'):
+        module.validate_array([300.0], dtype_out=np.int8, **kwargs)
+    with pytest.raises(
+        ValueError, match=re.escape('x values must all be less than or equal to 6.')
+    ):
+        module.validate_array([300.0], dtype_out=np.int8, must_be_in_range=[5, 6], **kwargs)
+
+
+def test_dtype_out_float_is_not_range_checked():
+    assert validate_array([2**62 + 1], dtype_out=float).tolist() == [float(2**62)]
+    assert validate_array(np.array([300]), dtype_out=np.float16).tolist() == [300.0]
+
+
+MIXED_INTEGERS = [
+    [2**63 + 1, -1],
+    (2**64 - 1, -5),
+    [[2**63 + 1, -1], [0, 5]],
+    [np.uint64(2**63 + 1), -1],
+]
+
+
+@pytest.mark.parametrize('values', MIXED_INTEGERS)
+@pytest.mark.parametrize('dtype_out', [None, int])
+def test_integers_beyond_one_integer_dtype_stay_exact_in_a_sequence(values, dtype_out):
+    expected = np.array(values, dtype=object).tolist()
+    listed = validate_array(values, to_list=True, dtype_out=dtype_out)
+    assert listed == expected
+    assert all(type(item) is int for item in np.array(listed, dtype=object).flat)
+    tupled = validate_array(values, to_tuple=True, dtype_out=dtype_out)
+    assert np.array(tupled, dtype=object).tolist() == expected
+    assert isinstance(tupled, tuple)
+
+
+@pytest.mark.parametrize('broadcast_to', [(2, 2), (2, 3)])
+def test_integers_beyond_one_integer_dtype_reshaped_then_broadcast(broadcast_to):
+    huge = 2**63 + 1
+    kwargs = {'reshape_to': (2, 1), 'broadcast_to': broadcast_to}
+    expected = [[huge] * broadcast_to[1], [-1] * broadcast_to[1]]
+    assert validate_array([huge, -1], to_list=True, **kwargs) == expected
+    assert validate_array([huge, -1], to_tuple=True, **kwargs) == tuple(map(tuple, expected))
+    unsigned = validate_array([huge, 5], dtype_out=np.uint64, **kwargs)
+    assert unsigned.dtype == np.uint64
+    assert unsigned.tolist() == [[huge] * broadcast_to[1], [5] * broadcast_to[1]]
+
+
+def test_dtype_out_that_is_no_dtype():
+    with pytest.raises(TypeError, match='Field elements must be 2- or 3-tuples'):
+        validate_array([2.0**63], dtype_out=[1, 2])
+
+
+def test_dtype_out_that_cannot_be_hashed():
+    fields = [('a', 'i4')]
+    assert validate_array([1.0, 2.0], dtype_out=fields).dtype == np.dtype(fields)
+
+
+def test_integers_beyond_one_integer_dtype_as_an_array():
+    values = [2**63 + 1, -1]
+    assert validate_array(values).dtype == np.float64
+    assert validate_array(values, to_list=True, dtype_out=float) == [float(2**63), -1.0]
+    assert validate_array(values, to_list=True, reshape_to=(2, 1)) == [[2**63 + 1], [-1]]
+    assert validate_array(values, to_list=True, broadcast_to=(3, 2)) == [values] * 3
+    assert validate_array([2**63 + 1, 1.5], to_list=True) == [float(2**63), 1.5]
+    with pytest.raises(
+        ValueError, match='less than or equal to 9223372036854775807 to have dtype int64'
+    ):
+        validate_array(values, dtype_out=np.int64)
+    with pytest.raises(ValueError, match='greater than or equal to 0 to have dtype uint64'):
+        validate_array(values, dtype_out=np.uint64)
+    exact = validate_array([2**63 + 1, 5], dtype_out=np.uint64, reshape_to=(2, 1))
+    assert exact.dtype == np.uint64
+    assert exact.tolist() == [[2**63 + 1], [5]]
+
+
+def test_integer_dtype_out_checks_arrays_of_any_size():
+    many = np.arange(100.0)
+    assert validate_array(many, dtype_out=np.int8).dtype == np.int8
+    with pytest.raises(ValueError, match='less than or equal to 127 to have dtype int8'):
+        validate_array(many + 100, dtype_out=np.int8)
+    with pytest.raises(ValueError, match='must not be NaN to have dtype int8'):
+        validate_array(np.append(many, np.nan), dtype_out=np.int8, must_be_finite=False)
+    assert validate_array(np.arange(100), dtype_out=np.int8).dtype == np.int8
+
+
+def test_empty_nested_sequence_as_a_list():
+    assert validate_array([[]], to_list=True) == [[]]
+    assert validate_array([[]], dtype_out=int).shape == (1, 0)
+
+
 @pytest.mark.parametrize('value', [np.nan, np.inf, -np.inf])
 @pytest.mark.parametrize(
     'check',
