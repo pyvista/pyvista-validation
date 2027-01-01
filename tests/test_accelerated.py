@@ -968,7 +968,9 @@ def test_dtype_out_agrees_on_every_source_dtype(char, order, pure):
                     )
 
 
-@pytest.mark.parametrize('value', [1.0, 1e38, FLOAT32_MAX, 3.5e38, -1e300, np.inf, np.nan])
+@pytest.mark.parametrize(
+    'value', [1.0, 1e38, FLOAT32_MAX, 3.5e38, -1e300, np.inf, np.nan, 1e-320, 1e-40]
+)
 @pytest.mark.parametrize('dtype_out', [np.float32, 'float32', '>f4', np.float16, np.float64])
 def test_float_dtype_out_agrees_on_every_layout(value, dtype_out, pure):
     tiled = np.full((2, 3), value)
@@ -976,7 +978,11 @@ def test_float_dtype_out_agrees_on_every_layout(value, dtype_out, pure):
     last[-1] = value
     middle = np.zeros(9000)
     middle[4500] = value
+    long = np.zeros(140_000)
+    long[-2] = value
     arrays = [
+        long, long[::2], long[::-1], last[1::2], last[::-3], np.repeat(value, 3)[::2],
+        np.array([('a', value)] * 3, dtype='S1,f8')['f1'],
         tiled, np.asfortranarray(tiled), tiled[:, ::2], np.broadcast_to(value, (3, 2)), last,
         middle, NdarraySubclass(tiled), np.asfortranarray(middle.reshape(3, -1)),
         tiled.astype('>f8'), np.float64(value), np.array(value),
@@ -988,7 +994,7 @@ def test_float_dtype_out_agrees_on_every_layout(value, dtype_out, pure):
         )  # fmt: skip
         with np.errstate(under='raise'):
             assert_same(
-                pyvista_validation.validate_array, pure.validate_array, array * 1e-320,
+                pyvista_validation.validate_array, pure.validate_array, array,
                 dtype_out=dtype_out, must_be_finite=False,
             )  # fmt: skip
 

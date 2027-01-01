@@ -117,16 +117,41 @@ static int may_hold_huge_integers(PyObject *input, PyArrayObject *array)
     return values_ok(array, &spec) != 1;
 }
 
-/* A large contiguous native float64 array cast to native float32 and checked in one pass: a new
- * reference, or NULL with no error set for any other cast and when a result is not finite or
- * may have underflowed. */
+/* x[k * step] as float32 in y[k]. */
+static void narrow_run(const double *x, float *y, npy_intp n, npy_intp step)
+{
+    if (step == 1) {
+        for (npy_intp k = 0; k < n; k++) {
+            y[k] = (float)x[k];
+        }
+        return;
+    }
+    for (npy_intp k = 0; k < n; k++) {
+        y[k] = (float)x[k * step];
+    }
+}
+
+/* Called through a volatile pointer, which no compiler moves past the floating-point flags. */
+static void (*volatile narrow)(const double *, float *, npy_intp, npy_intp) = narrow_run;
+
+/* A plain native float64 array, contiguous or of one dimension, cast to native float32: a new
+ * reference, or NULL with no error set for any other cast and when a value overflows or
+ * underflows. */
 static PyObject *narrowed(PyArrayObject *array, PyObject *dtype)
 {
-    npy_intp n = PyArray_SIZE(array);
-    if (n < BLOCK || !PyArray_CheckExact(array) || PyArray_TYPE(array) != NPY_DOUBLE ||
-        !PyArray_ISNOTSWAPPED(array) || !PyArray_ISALIGNED(array) ||
-        !(PyArray_IS_C_CONTIGUOUS(array) || PyArray_IS_F_CONTIGUOUS(array))) {
+#if defined(FE_OVERFLOW) && defined(FE_UNDERFLOW) && defined(FE_INVALID)
+    npy_intp n = PyArray_SIZE(array), step = 1;
+    if (dtype == (PyObject *)&PyFloat_Type || dtype == (PyObject *)&PyLong_Type || n == 0 ||
+        !PyArray_CheckExact(array) || PyArray_TYPE(array) != NPY_DOUBLE ||
+        !PyArray_ISNOTSWAPPED(array) || !PyArray_ISALIGNED(array)) {
         return NULL;
+    }
+    if (!(PyArray_IS_C_CONTIGUOUS(array) || PyArray_IS_F_CONTIGUOUS(array))) {
+        npy_intp stride = PyArray_NDIM(array) == 1 ? PyArray_STRIDE(array, 0) : 0;
+        if (stride <= 0 || stride % (npy_intp)sizeof(double) != 0) {
+            return NULL;
+        }
+        step = stride / (npy_intp)sizeof(double);
     }
     PyArray_Descr *descr = NULL;
     if (!PyArray_DescrConverter(dtype, &descr)) {
@@ -144,26 +169,26 @@ static PyObject *narrowed(PyArrayObject *array, PyObject *dtype)
     }
     const double *x = (const double *)PyArray_DATA(array);
     float *y = (float *)PyArray_DATA((PyArrayObject *)out);
-    int bad = 0;
-    for (npy_intp start = 0; start < n && !bad; start += BLOCK) {
-        npy_intp end = start + BLOCK < n ? start + BLOCK : n;
-        npy_uint32 odd = 0;
-        for (npy_intp k = start; k < end; k++) {
-            float value = (float)x[k];
-            npy_uint32 bits;
-            memcpy(&bits, &value, sizeof bits);
-            y[k] = value;
-            /* Set unless the magnitude is above FLT_MIN and finite */
-            odd |= (bits & 0x7fffffffu) - 0x00800001u > 0x7efffffeu;
-        }
-        for (npy_intp k = start; odd && k < end; k++) {
-            bad |= !isfinite(y[k]) || (fabsf(y[k]) <= FLT_MIN && x[k] != 0);
-        }
+    PyThreadState *state = n >= RELEASE_GIL_FROM ? PyEval_SaveThread() : NULL;
+    /* Left cleared, as a NumPy cast leaves them */
+    feclearexcept(FE_ALL_EXCEPT);
+    narrow(x, y, n, step);
+    /* Reading the output orders the casts before the flags, as NumPy does */
+    (void)*(const volatile float *)y;
+    int bad = fetestexcept(FE_OVERFLOW | FE_UNDERFLOW | FE_INVALID);
+    feclearexcept(FE_ALL_EXCEPT);
+    if (state != NULL) {
+        PyEval_RestoreThread(state);
     }
     if (bad) {
         Py_CLEAR(out);
     }
     return out;
+#else
+    (void)array;
+    (void)dtype;
+    return NULL;
+#endif
 }
 
 /* Whether every element of `array`, made from `input`, leaves through a cast to `dtype` as
@@ -197,6 +222,10 @@ static int cast_ok(PyObject *input, PyArrayObject *array, PyObject *dtype)
                                     : to == NPY_FLOAT || from_bits < 16 ||
                                           (from_bits == 16 && PyTypeNum_ISSIGNED(from))) {
             return 1;
+        }
+        /* Python casts and checks a large array with gaps in one pass */
+        if (PyArray_SIZE(array) > BLOCK && !PyArray_ISONESEGMENT(array)) {
+            return 0;
         }
         spec.low.kind = spec.high.kind = BOUND_DOUBLE;
         spec.high.d = to == NPY_HALF ? 65504.0 : (double)FLT_MAX;
