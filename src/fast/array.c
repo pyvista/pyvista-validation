@@ -318,6 +318,9 @@ static int subdtype(PyArray_Descr *descr, PyObject *base)
 {
     PyObject *cls;
     PyArray_Descr *base_descr = NULL;
+    if (base == Py_None) {
+        return -1;
+    }
     if (PyType_Check(base) && PyType_IsSubtype((PyTypeObject *)base, (PyTypeObject *)cache.np_generic)) {
         cls = base;
     }
@@ -344,6 +347,11 @@ static int subdtype_ok(PyArray_Descr *descr, PyObject *base)
         return subdtype(descr, base);
     }
     Py_ssize_t n = PySequence_Size(base);
+    /* None among the bases is an error whichever of them matches */
+    if (PySequence_Contains(base, Py_None) != 0) {
+        PyErr_Clear();
+        return -1;
+    }
     for (Py_ssize_t i = 0; i < n; i++) {
         PyObject *item = PySequence_GetItem(base, i);
         int match = subdtype(descr, item);

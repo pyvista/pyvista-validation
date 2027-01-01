@@ -955,3 +955,45 @@ def test_copy_agrees(kind, copy, as_any, pure):
             assert not actual[1]
             # An empty array shares no memory with anything, so it comes back as it is
             assert not actual[2] or kind == 'empty'
+
+
+ITERABLES = {
+    'generator': lambda: (i for i in range(3)),
+    'iterator': lambda: iter([0, 1, 2]),
+    'map': lambda: map(int, '012'),
+    'list': lambda: [0, 1, 2],
+    'set': lambda: {0, 1, 2},
+    'dict': lambda: {0: 1},
+    'keys': lambda: {0: 1}.keys(),
+    'range': lambda: range(3),
+    'array': lambda: np.array([0, 1, 2]),
+    'matrix': lambda: np.array([[1, 2], [3, 4]]),
+    'text': lambda: '012',
+    'number': lambda: 5,
+}
+
+
+@pytest.mark.parametrize('kind', ITERABLES)
+def test_iterators_agree_and_are_not_consumed(kind, pure):
+    make = ITERABLES[kind]
+    for item in (1, 7, '1', [1, 4]):
+        assert_same_fresh(pyvista_validation.check_contains, pure.check_contains, make, item)
+    for item_type in (int, str, (int, str)):
+        fast, slow = pyvista_validation.check_iterable_items, pure.check_iterable_items
+        assert_same_fresh(fast, slow, make, item_type)
+    if kind in ('generator', 'iterator', 'map'):
+        for function, argument in (('check_contains', 1), ('check_iterable_items', int)):
+            iterator = make()
+            with pytest.raises(TypeError, match='not an iterator'):
+                getattr(pyvista_validation, function)(iterator, argument)
+            assert list(iterator) == [0, 1, 2]
+
+
+@pytest.mark.parametrize('value', [None, float, 'float64', np.array([1.0]), [1], 1.0], ids=repr)
+def test_subdtype_of_none_agrees(value, pure):
+    for base in (float, None, np.floating, [None, float], [float, None], (np.integer, None), []):
+        assert_same(pyvista_validation.check_subdtype, pure.check_subdtype, value, base)
+        if value is not None and not isinstance(value, (type, str)):
+            assert_same(
+                pyvista_validation.validate_array, pure.validate_array, value, must_have_dtype=base
+            )

@@ -205,7 +205,8 @@ static params LENGTH_PARAMS = {LENGTH_NAMES, NULL, 7, 2, 1};
 static PyObject *fast_check_subdtype(PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
 {
     PyObject *a[3];
-    if (bind(&SUBDTYPE_PARAMS, args, nargs, kwnames, a) < 0 || a[0] == NULL || a[1] == NULL) {
+    if (bind(&SUBDTYPE_PARAMS, args, nargs, kwnames, a) < 0 || a[0] == NULL || a[1] == NULL ||
+        a[0] == Py_None) {
         RETURN_FALLBACK;
     }
     PyArray_Descr *descr = dtype_of(a[0]);
@@ -546,7 +547,9 @@ static PyObject *fast_check_iterable_items(PyObject *const *args, Py_ssize_t nar
 static PyObject *fast_check_contains(PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
 {
     PyObject *a[3];
-    if (bind(&CONTAINS_PARAMS, args, nargs, kwnames, a) < 0 || a[0] == NULL || a[1] == NULL) {
+    /* Looking through an iterator consumes it */
+    if (bind(&CONTAINS_PARAMS, args, nargs, kwnames, a) < 0 || a[0] == NULL || a[1] == NULL ||
+        PyIter_Check(a[0])) {
         RETURN_FALLBACK;
     }
     int found = PySequence_Contains(a[0], a[1]);

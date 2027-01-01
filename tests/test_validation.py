@@ -3097,3 +3097,47 @@ def test_copy_does_not_copy_a_new_array_again(value, monkeypatch):
     out = _cast_to_numpy(value, copy=True)
     assert out is made[0]
     assert _CountingArray.copies == 0
+
+
+@pytest.mark.parametrize(
+    'make', [lambda: (i for i in range(3)), lambda: iter([0, 1, 2]), lambda: map(int, '012')]
+)
+def test_checks_reject_an_iterator_without_consuming_it(make):
+    iterator = make()
+    match = 'must be a re-iterable container, not an iterator'
+    with pytest.raises(TypeError, match=match):
+        check_iterable_items(iterator, int)
+    with pytest.raises(TypeError, match=match):
+        check_contains(iterator, must_contain=1)
+    assert list(iterator) == [0, 1, 2]
+
+
+def test_checks_keep_accepting_containers():
+    for container in ([0, 1], (0, 1), {0, 1}, {0: 'a', 1: 'b'}, range(2), np.array([0, 1])):
+        assert check_iterable_items(container, (int, np.integer)) is container
+        assert check_contains(container, must_contain=1) == 1
+    assert check_contains(np.array([[1, 2], [3, 4]]), must_contain=[1, 4]) == [1, 4]
+
+
+def test_check_subdtype_rejects_none():
+    with pytest.raises(TypeError, match=r'Input must be a dtype or an array. Got None instead.'):
+        check_subdtype(None, float)
+    match = 'The base dtype must be a dtype or a sequence of dtypes. Got None instead.'
+    for base in (None, [float, None], (None, float)):
+        with pytest.raises(TypeError, match=match):
+            check_subdtype(float, base)
+    with pytest.raises(TypeError, match=match):
+        validate_array([1.0], must_have_dtype=[float, None])
+
+
+@pytest.mark.parametrize('value', [{1, 2}, {1: 2}, None, object()], ids=repr)
+def test_check_shape_rejects_input_that_is_not_an_array(value):
+    with pytest.raises(TypeError, match='Object arrays are not supported'):
+        check_shape(value, ())
+    with pytest.raises(TypeError, match='Object arrays are not supported'):
+        check_ndim(value, 0)
+
+
+def test_check_shape_keeps_accepting_scalars():
+    for value in (1, 1.5, True, 1j, 'abc', np.float64(1), np.array(1)):
+        assert check_shape(value, ()) is value

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Container
 from collections.abc import Iterable
+from collections.abc import Iterator
 from collections.abc import Sequence
 from collections.abc import Sized
 import numbers
@@ -127,7 +128,7 @@ def check_subdtype(
     Raises
     ------
     TypeError
-        If ``input_obj`` is not a subtype of ``base_dtype``.
+        If ``input_obj`` is not a subtype of ``base_dtype``, or if either is ``None``.
 
     See Also
     --------
@@ -155,18 +156,40 @@ def check_subdtype(
     array([1, 2, 3], dtype=uint8)
 
     """
+    if input_obj is None:
+        msg = f'{name} must be a dtype or an array. Got None instead.'  # type: ignore[unreachable]
+        raise TypeError(msg)
     input_dtype = _dtype_of(input_obj)
     if not isinstance(base_dtype, (tuple, list)):
         base_dtype = [base_dtype]
-    if not any(_issubdtype(input_dtype, base) for base in base_dtype):
-        # Not a subdtype, so raise error
-        msg = f"{name} has incorrect dtype of '{input_dtype.name}'. "
-        if len(base_dtype) == 1:
-            msg += f'The dtype must be a subtype of {base_dtype[0]}.'
-        else:
-            msg += f'The dtype must be a subtype of at least one of \n{base_dtype}.'
+    if any(base is None for base in base_dtype):
+        msg = 'The base dtype must be a dtype or a sequence of dtypes. Got None instead.'
         raise TypeError(msg)
+    if not any(_issubdtype(input_dtype, base) for base in base_dtype):
+        raise _subdtype_error(input_dtype, base_dtype, name)
     return input_obj
+
+
+def _subdtype_error(
+    input_dtype: np.dtype[np.generic[object]],
+    base_dtype: tuple[_DTypeLike, ...] | list[_DTypeLike],
+    name: str,
+    /,
+) -> TypeError:
+    """Return the error for a dtype that is a subtype of none of the base dtypes."""
+    msg = f"{name} has incorrect dtype of '{input_dtype.name}'. "
+    if len(base_dtype) == 1:
+        msg += f'The dtype must be a subtype of {base_dtype[0]}.'
+    else:
+        msg += f'The dtype must be a subtype of at least one of \n{base_dtype}.'
+    return TypeError(msg)
+
+
+def _iterator_error(obj: object, name: str, /) -> TypeError:
+    """Return the error for an iterator given where a container that can be re-iterated is required."""
+    return TypeError(
+        f'{name} must be a re-iterable container, not an iterator. Got {type(obj)} instead.'
+    )
 
 
 # fmt: off
@@ -1297,7 +1320,8 @@ def check_iterable_items(
     Raises
     ------
     TypeError
-        If any of the items in the iterable have an incorrect type.
+        If any of the items in the iterable have an incorrect type, or if the
+        iterable is an iterator, which checking would consume.
 
     See Also
     --------
@@ -1321,6 +1345,8 @@ def check_iterable_items(
 
     """
     items = check_iterable(iterable_obj, name=name)
+    if isinstance(items, Iterator):
+        raise _iterator_error(items, name)
     for item in items:
         check_instance(item, item_type, allow_subclass=allow_subclass, name=f'All items of {name}')
     return items
@@ -1351,6 +1377,8 @@ def check_contains(
     ------
     ValueError
         If the item is not in the container.
+    TypeError
+        If the container is an iterator, which checking would consume.
 
     See Also
     --------
@@ -1366,6 +1394,8 @@ def check_contains(
     'A'
 
     """
+    if isinstance(container, Iterator):
+        raise _iterator_error(container, 'Container')
     if must_contain not in container:
         qualifier = 'one of' if isinstance(container, (list, tuple)) else 'in'
         msg = f"{name} '{must_contain}' is not valid. {name} must be {qualifier}: \n\t{container}"
@@ -1573,7 +1603,11 @@ def _is_ndim(array: npt.NDArray[_AnyScalarT], ndim: int, /) -> bool:
 
 def _shape_of(array: _AnyArrayLikeOrScalar, /) -> tuple[int, ...]:
     """Return the shape the input would have as an array, without copying it."""
-    return np.shape(cast('npt.ArrayLike', array))
+    shape = np.shape(cast('npt.ArrayLike', array))
+    # Only a number or text is a scalar; anything else that NumPy reads as one is an object
+    if not shape and not isinstance(array, (np.ndarray, np.generic, float, int, complex, str)):
+        return _cast_to_numpy(array).shape
+    return shape
 
 
 if not TYPE_CHECKING:
