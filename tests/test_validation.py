@@ -3384,6 +3384,142 @@ def test_nan_without_the_finite_check_is_reported_by_the_failing_check():
         validate_number(np.nan, must_be_nonnegative=True, must_be_finite=False, name='x')
 
 
+def test_dtype_out_sized_from_the_data_keeps_every_character():
+    assert validate_array([300], dtype_out=str).tolist() == ['300']
+    assert validate_array([1.5], dtype_out='U').tolist() == ['1.5']
+    assert validate_array(np.int8(100), dtype_out=str).tolist() == '100'
+    assert validate_array(0, dtype_out=bytes).tolist() == b'0'
+    assert validate_number(2**31 - 1, dtype_out=str) == '2147483647'
+    assert validate_arrayN([300, 4], dtype_out=np.str_, to_tuple=True) == ('300', '4')
+    text = np.array(['abc', 'de'], dtype='>U3')
+    assert validate_array(text, dtype_out=str, must_be_real=False) is text
+
+
+@pytest.mark.parametrize('dtype_out', [object, 'O', np.object_, list, type(None)])
+def test_object_dtype_out_as_a_tuple_is_rejected(dtype_out):
+    match = 'Object arrays are not supported'
+    with pytest.raises(TypeError, match=match):
+        validate_array([1, 2], dtype_out=dtype_out, to_tuple=True)
+    with pytest.raises(TypeError, match=match):
+        validate_data_range([1.0, 1.0], dtype_out=dtype_out)
+
+
+def test_masked_array_is_checked_with_its_mask():
+    hidden = np.ma.masked_array([1, 0, 3], mask=[False, True, False])
+    with pytest.raises(ValueError, match='must be sorted in ascending order'):
+        check_sorted(hidden)
+    with pytest.raises(ValueError, match='must be sorted in ascending order'):
+        validate_array(hidden, must_be_sorted=True)
+    with pytest.raises(ValueError, match='must have finite values'):
+        check_finite(np.ma.masked_array([1.5, 2.0], mask=[True, True]))
+    with pytest.raises(ValueError, match='must have finite values'):
+        validate_number(np.ma.masked)
+    with pytest.raises(ValueError, match='must be sorted in ascending order'):
+        validate_data_range(np.ma.masked_array([-1.0, 1.0], mask=[True, False]))
+    with pytest.raises(ValueError, match='Axes cannot be zeros'):
+        validate_axes(np.ma.masked_array(np.eye(3), mask=np.eye(3, dtype=bool)))
+
+
+def test_masked_array_as_a_spec_is_read_with_its_mask():
+    spec = np.ma.masked_array([1, 2], mask=[True, False])
+    with pytest.raises(ValueError, match='incorrect number of dimensions'):
+        check_ndim([], spec)
+    with pytest.raises(ValueError, match='incorrect number of dimensions'):
+        validate_array([], must_have_ndim=spec)
+    with pytest.raises(ValueError, match='must have a length equal to any of'):
+        check_length('abc', np.ma.masked_array([3, 2], mask=[True, False]))
+    with pytest.raises(ValueError, match='must be sorted in ascending order'):
+        check_range(0, np.ma.masked_array([0, 1], mask=[True, False]))
+
+
+def test_masked_array_is_copied_and_reshaped_by_its_own_methods():
+    masked = np.ma.masked_array(np.array([0, 1, 2], 'int8'), mask=[False, True, False])
+    copied = validate_array(masked, copy=True)
+    assert type(copied) is np.ma.MaskedArray
+    assert copied.mask.tolist() == [False, True, False]
+    assert not np.shares_memory(copied, masked)
+    assert copied.flags.owndata == masked.copy().flags.owndata
+    reshaped = validate_array(masked, reshape_to=(1, 3))
+    assert type(reshaped.base) is type(masked.reshape((1, 3)).base)
+    assert validate_array(np.ma.masked, copy=True) is np.ma.masked
+
+
+@pytest.mark.parametrize('dtype', ['>f8', '>f4', '>i8', '>i4', '>u2'])
+def test_byte_swapped_array_is_sorted_by_value(dtype):
+    with pytest.raises(ValueError, match='must be sorted in ascending order'):
+        check_sorted(np.array([2, 1, 1], dtype=dtype))
+    with pytest.raises(ValueError, match='must be sorted in ascending order'):
+        validate_data_range(np.array([2, 1], dtype=dtype))
+    increasing = np.array([1, 256], dtype=dtype)
+    assert check_sorted(increasing) is increasing
+    with pytest.raises(ValueError, match='must be sorted in descending order'):
+        check_sorted(increasing, ascending=False)
+
+
+@pytest.mark.parametrize('dtype', ['>f8', '>f4', '>i8', '>i4', '>u2'])
+def test_byte_swapped_bound_is_read_by_value(dtype):
+    with pytest.raises(ValueError, match='values must all be less than 1'):
+        check_less_than(1, np.array(1, dtype=dtype))
+    with pytest.raises(ValueError, match='values must all be greater than 1'):
+        check_greater_than(1, np.array(1, dtype=dtype))
+    rng = np.array([0, 1], dtype=dtype)
+    with pytest.raises(ValueError, match='values must all be less than 1'):
+        check_range(1, rng, strict_upper=True)
+    with pytest.raises(ValueError, match='values must all be less than or equal to 1'):
+        validate_array(3, must_be_in_range=rng)
+    assert check_range(1, rng) == 1
+
+
+def test_sorted_axis_must_be_a_number_that_is_not_a_numpy_bool():
+    with pytest.raises(TypeError, match='Axis must be an instance of'):
+        check_sorted([[1, 2]], axis=np.bool_(True))
+    with pytest.raises(TypeError, match='Axis must be an instance of'):
+        validate_array([[1, 2]], must_be_sorted={'axis': np.bool_(True)})
+    assert check_sorted([[1, 2]], axis=np.int64(-1)) == [[1, 2]]
+
+
+@pytest.mark.parametrize('key', ['reshape_to', 'broadcast_to'])
+@pytest.mark.parametrize('dims', [True, (True,)])
+def test_bool_is_not_a_dimension(key, dims):
+    with pytest.raises(TypeError, match='integer'):
+        validate_array(5, **{key: dims})
+
+
+@pytest.mark.parametrize('normalize', [True, False])
+def test_validate_axes_keeps_an_ndarray_subclass(normalize):
+    axes = NdarraySubclass(np.eye(3))
+    assert type(validate_axes(axes, normalize=normalize)) is NdarraySubclass
+
+
+def test_validate_axes_rejects_a_matrix():
+    with pytest.warns(PendingDeprecationWarning, match='matrix subclass'):
+        matrix = np.matrix(np.eye(3))
+    with pytest.raises(ValueError, match='matmul'):
+        validate_axes(matrix)
+
+
+def test_validate_axes_normalize_keeps_the_memory_layout():
+    transposed = np.array([[0.0, -2.0, 0.0], [2.0, 0.0, 0.0], [0.0, 0.0, 2.0]]).T
+    normalized = validate_axes(transposed)
+    assert normalized.flags.f_contiguous
+    assert not normalized.flags.c_contiguous
+    assert np.array_equal(normalized, transposed / 2)
+
+
+def test_check_contains_reads_an_iterator_once():
+    iterator = iter([1, 2, 3])
+    with pytest.raises(ValueError, match='truth value of an array'):
+        check_contains(iterator, must_contain=np.array([1, 2]))
+    assert list(iterator) == [2, 3]
+
+
+def test_duplicate_keyword_error_names_the_function():
+    match = r'pyvista_validation\.check\.check_sorted\(\) got multiple values'
+    with pytest.raises(TypeError, match=match):
+        validate_array(0, must_be_sorted={'name': 'x'})
+    assert validate_array.__qualname__ == 'validate_array'
+
+
 # Bound and range comparisons are exact for integers that float64 cannot hold.
 
 UINT64_MAX = np.array([2**64 - 1], dtype=np.uint64)

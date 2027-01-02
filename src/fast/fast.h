@@ -54,6 +54,7 @@ typedef struct {
     PyObject *abc_Iterable;
     PyObject *np_broadcast_to;
     PyObject *np_generic;
+    PyObject *ma_MaskedArray;
 } cache_t;
 static cache_t cache;
 

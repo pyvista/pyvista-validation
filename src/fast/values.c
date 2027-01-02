@@ -593,10 +593,13 @@ static int values_ok(PyArrayObject *array, const values_spec *s)
 /* ---- Bounds ----------------------------------------------------------------------------- */
 
 /* Element `index` of a real array as a bound, widened the way `.item()` and NumPy's
- * comparison promotion see it. 0 when the dtype is not one the fast path compares. */
+ * comparison promotion see it. 0 when the array is not one the fast path compares. */
 static int read_bound(PyArrayObject *array, npy_intp index, bound *b)
 {
     int typenum = PyArray_TYPE(array);
+    if (!PyArray_ISNOTSWAPPED(array) || is_masked((PyObject *)array)) {
+        return 0;
+    }
     const char *p = PyArray_BYTES(array) + (PyArray_NDIM(array) ? index * PyArray_STRIDE(array, 0) : 0);
 #define READ(CTYPE, FIELD, KIND)          \
     do {                                  \
@@ -829,8 +832,8 @@ static int sorted_run(int typenum, const char *p, npy_intp n, npy_intp step, int
     }
 }
 
-/* check_sorted's axis: -1 by default, None to flatten, else an in-range integer. Returns
- * the axis, NDIM for None, or -2 when Python would raise. */
+/* check_sorted's axis: -1 by default, None to flatten, else an in-range int or NumPy
+ * integer. Returns the axis, NDIM for None, or -2 for any other value. */
 static int read_axis(PyObject *axis_obj, int ndim)
 {
     if (axis_obj == NULL) {
@@ -839,9 +842,12 @@ static int read_axis(PyObject *axis_obj, int ndim)
     if (axis_obj == Py_None) {
         return ndim;
     }
-    double value;
-    if (!as_double(axis_obj, &value) || PyBool_Check(axis_obj) || value != floor(value) ||
-        value < -ndim || value > ndim - 1) {
+    if (!(PyLong_CheckExact(axis_obj) || PyArray_IsScalar(axis_obj, Integer))) {
+        return -2;
+    }
+    long value = PyLong_AsLong(axis_obj);
+    if ((value == -1 && PyErr_Occurred()) || value < -ndim || value > ndim - 1) {
+        PyErr_Clear();
         return -2;
     }
     int axis = (int)value;
@@ -852,7 +858,7 @@ static int read_axis(PyObject *axis_obj, int ndim)
 static int sorted_ok(PyArrayObject *array, int ascending, int strict, PyObject *axis_obj)
 {
     int typenum = PyArray_TYPE(array);
-    if (!(typenum == NPY_BOOL || is_real_type(typenum))) {
+    if (!(typenum == NPY_BOOL || is_real_type(typenum)) || !PyArray_ISNOTSWAPPED(array)) {
         return -1;
     }
     int ndim = PyArray_NDIM(array);
