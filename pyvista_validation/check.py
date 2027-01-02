@@ -393,7 +393,7 @@ def check_sorted(
         else:
             in_order = first_item > second_item if strict else first_item >= second_item
     except TypeError as error:
-        raise _unsupported_error(array_, 'values that can be ordered', name, error) from error
+        raise _unsupported_error(array_, 'values that can be ordered', name) from error
 
     if not np.all(in_order):
         # Show the array's elements in error msg if array is small
@@ -480,7 +480,7 @@ def check_unique(
     try:
         ordered = np.sort(array_, axis=None)
     except TypeError as error:
-        raise _unsupported_error(array_, 'values that can be ordered', name, error) from error
+        raise _unsupported_error(array_, 'values that can be ordered', name) from error
     same = ordered[1:] == ordered[:-1]
     repeated: object = None
     if np.any(same):
@@ -540,7 +540,7 @@ def check_finite(array: _ArrayT, /, *, name: str = 'Array') -> _ArrayT:
     try:
         finite = np.isfinite(array_)
     except TypeError as error:
-        raise _unsupported_error(array_, 'numbers', name, error) from error
+        raise _unsupported_error(array_, 'numbers', name) from error
     if not np.all(finite):
         msg = f'{name} must have finite values.{_got_first(array_, np.asanyarray(finite))}'
         raise ValueError(msg)
@@ -608,7 +608,7 @@ def check_integer(
         try:
             floor = np.floor(array_)
         except TypeError as error:
-            raise _unsupported_error(array_, 'real numbers', name, error) from error
+            raise _unsupported_error(array_, 'real numbers', name) from error
         if not np.array_equal(array_, floor):
             msg = f'{name} must have integer-like values.{_got_first(array_, np.asanyarray(array_ == floor))}'
             raise ValueError(msg)
@@ -711,14 +711,18 @@ def _outermost_failure(
         try:
             within = compare(array_, valid_value)
         except TypeError as error:
-            raise _unsupported_error(array_, 'real numbers', name, error) from error
+            raise _unsupported_error(array_, 'real numbers', name) from error
     if np.all(within):
         return None
     if _is_huge_int(array):
         return array
-    failed = np.asarray(array_)[~np.ma.filled(within, fill_value=True).reshape(array_.shape)]
-    if not failed.size:
-        return np.ma.masked
+    failed = array_
+    if type(array_) is not np.ndarray or array_.dtype.kind == 'O':
+        # Only a masked or an object array can hold an outermost value that did not fail
+        passed = np.ma.filled(within, fill_value=True).astype(np.bool_)
+        failed = np.asarray(array_)[~passed.reshape(array_.shape)]
+        if not failed.size:
+            return np.ma.masked
     return cast('object', np.max(failed) if upper else np.min(failed))
 
 
@@ -1446,7 +1450,8 @@ def check_instance(
     try:
         is_instance = isinstance(obj, classinfo)
     except TypeError as error:
-        if isinstance(classinfo, type):
+        given: tuple[object, ...] = classinfo if isinstance(classinfo, tuple) else (classinfo,)
+        if all(isinstance(item, type) and get_origin(item) is None for item in given):
             raise
         msg = (
             f'The required type must be a type or a tuple of types. '
@@ -1649,7 +1654,9 @@ def check_contains(
             return must_contain
     except (TypeError, ValueError) as error:
         given: object = container
-        if not isinstance(given, (Container, Iterable)) and not hasattr(given, '__getitem__'):
+        if not isinstance(given, (Container, Iterable)) and not hasattr(
+            type(given), '__getitem__'
+        ):
             msg = (
                 f'Container must be a list, a set or another container. Got {type(given)} instead.'
             )
@@ -1925,11 +1932,11 @@ def _dtype_of(
 
 
 def _unsupported_error(
-    array: npt.NDArray[np.generic[object]], required: str, name: str, error: TypeError, /
+    array: npt.NDArray[np.generic[object]], required: str, name: str, /
 ) -> TypeError:
     """Return an error that names the dtype a check cannot use, or raise the one from a subclass."""
     if array.dtype.kind in 'biuf':
-        raise error
+        raise  # noqa: PLE0704
     return TypeError(f'{name} must have {required}. Got dtype {_dtype_text(array.dtype)} instead.')
 
 

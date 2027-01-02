@@ -5408,15 +5408,17 @@ def test_finite_check_accepts_numbers_that_are_not_real(array):
     assert check_finite(array) is array
 
 
+class Refusing(np.ndarray):
+    """An array whose operations all fail."""
+
+    def __array_ufunc__(self, *args, **kwargs):
+        """Refuse every operation."""
+        msg = 'not today'
+        raise TypeError(msg)
+
+
 @pytest.mark.parametrize('check', [check_finite, check_integer, check_nonnegative])
 def test_error_from_an_array_subclass_is_kept(check):
-    class Refusing(np.ndarray):
-        """An array whose operations all fail."""
-
-        def __array_ufunc__(self, *args, **kwargs):
-            msg = 'not today'
-            raise TypeError(msg)
-
     with pytest.raises(TypeError, match=r'^not today$') as error:
         check(np.array([-1.5, np.nan]).view(Refusing))
     assert error.value.__cause__ is None
@@ -5590,10 +5592,15 @@ def test_allowed_value_is_listed_once(check, message):
         lambda array: validate_array(array, must_have_dtype='bogus'),
         lambda array: validate_array(array, must_have_length='a'),
         lambda array: validate_array(array, must_have_ndim=3, must_have_shape=3),
+        lambda array: validate_array(2**70, dtype_out='bogus'),
+        check_finite,
+        check_integer,
+        check_nonnegative,
+        check_sorted,
     ],
 )
-def test_error_about_an_option_does_not_keep_the_array(check):
-    array = np.zeros(3)
+def test_error_does_not_keep_the_array(check):
+    array = np.array([-1.5, np.nan]).view(Refusing)
     kept = weakref.ref(array)
     gc.disable()
     try:
@@ -5605,12 +5612,13 @@ def test_error_about_an_option_does_not_keep_the_array(check):
         gc.enable()
 
 
-def test_protocol_that_has_no_runtime_check_is_still_a_type():
+@pytest.mark.parametrize('wrap', [lambda item: item, lambda item: (int, item)])
+def test_protocol_that_has_no_runtime_check_is_still_a_type(wrap):
     class Drawable(typing.Protocol):
         """A protocol that isinstance refuses."""
 
     with pytest.raises(TypeError, match='runtime_checkable'):
-        check_instance(1, Drawable)
+        check_instance('a', wrap(Drawable))
 
 
 @pytest.mark.parametrize(
@@ -5623,6 +5631,15 @@ def test_protocol_that_has_no_runtime_check_is_still_a_type():
         (
             lambda: check_greater_than(np.ma.array([1, 2], mask=True, dtype=object), 0),
             'must all be greater than 0. Got masked instead.',
+        ),
+        (lambda: check_greater_than(np.ma.masked, 0), 'than 0. Got masked instead.'),
+        (
+            lambda: check_range(np.ma.array(5, mask=True, dtype=object), [0, 1]),
+            'than or equal to 0. Got masked instead.',
+        ),
+        (
+            lambda: check_less_than(np.ma.array([9, 7, 1], mask=[1, 0, 0]), 5),
+            'less than 5. Got 7 instead.',
         ),
         (
             lambda: check_greater_than(np.array([np.nan, 5.0], dtype=object), 0),
