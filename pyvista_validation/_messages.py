@@ -26,7 +26,7 @@ def _value_text(value: object, /) -> str:
     """Return the ``repr`` of a value, with a NumPy number or text shown as a plain one."""
     if isinstance(value, np.str_):
         return repr(str(value))
-    return str(value) if isinstance(value, (np.number, np.bool_)) else repr(value)
+    return str(value) if isinstance(value, (np.number, np.bool_, np.void)) else repr(value)
 
 
 def _bound_text(value: object, limit: object, /) -> str:
@@ -52,9 +52,8 @@ def _count_text(numbers: tuple[int, ...], noun: str, /) -> str:
     return f'{_one_of(map(str, numbers))} {noun}{plural}'
 
 
-def _got_first(array: npt.ArrayLike, failed: npt.ArrayLike, /) -> str:
+def _got_first(array: npt.NDArray[np.generic[object]], failed: npt.ArrayLike, /) -> str:
     """Return the sentence that shows the first value of an array that failed a check."""
     flags: npt.NDArray[np.generic[object]] = np.asarray(np.ma.filled(failed, fill_value=False))
-    values = cast('npt.NDArray[np.generic[object]]', np.asarray(array))
-    found = values.reshape(-1)[flags.reshape(-1).astype(bool)]
+    found = np.asarray(array).reshape(-1)[flags.reshape(-1).astype(bool)]
     return f' Got {_value_text(found[0])} instead.' if found.size else ''

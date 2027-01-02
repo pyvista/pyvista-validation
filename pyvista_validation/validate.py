@@ -37,6 +37,7 @@ from pyvista_validation._cast_array import _to_tuple
 from pyvista_validation._cast_array import _tolist
 from pyvista_validation._conflicts import _can_broadcast
 from pyvista_validation._conflicts import _conflict_message
+from pyvista_validation._conflicts import _is_one_size
 from pyvista_validation._conflicts import _Options
 from pyvista_validation._messages import _got_first
 from pyvista_validation._messages import _one_of
@@ -46,7 +47,6 @@ from pyvista_validation.check import _FLOAT64_EXACT
 from pyvista_validation.check import _dims
 from pyvista_validation.check import _dtype_of
 from pyvista_validation.check import _issubdtype
-from pyvista_validation.check import _range_array
 from pyvista_validation.check import _range_bounds
 from pyvista_validation.check import _size
 from pyvista_validation.check import _sizes
@@ -891,9 +891,11 @@ def validate_array(
                 allow_scalar=True,
                 name=name,
             )
-    except ValueError:
+    except (TypeError, ValueError):
         # Options that are invalid, or that no array can meet, are not the fault of this one
+        caller = sys._getframe().f_back
         error = _shape_option_error(
+            shape_is_fixed=caller is not None and caller.f_code.co_filename == __file__,
             must_have_ndim=must_have_ndim,
             must_have_shape=must_have_shape,
             reshape_to=reshape_to,
@@ -2455,11 +2457,12 @@ def validate_dimensionality(
     try:
         out = validate_array(cast('npt.NDArray[_Scalar]', value), **kwargs)
     except ValueError:
-        # A number that is no dimensionality fails for that reason only
+        # An invalid option is reported before a number that is no dimensionality
         if (
             default_range
             and as_array.shape in ((), (1,))
             and as_array.item() not in _DIMENSIONALITY_ALIASES.values()
+            and _shape_option_error(shape_is_fixed=True, **kwargs) is None
         ):
             raise _dimensionality_error(as_array, kwargs['name']) from None
         raise
@@ -2469,7 +2472,7 @@ def validate_dimensionality(
 def _dimensionality_error(array: npt.NDArray[np.generic[object]], name: str, /) -> ValueError:
     """Return the error for an array that holds something other than a dimensionality."""
     allowed = _one_of(map(repr, [*_DIMENSIONALITY_ALIASES.values(), *_DIMENSIONALITY_ALIASES]))
-    given: object = array.item() if array.size == 1 else array.tolist()
+    given = cast('object', array.tolist())
     return ValueError(f'{name} must be {allowed}. Got {given!r} instead.')
 
 
@@ -2477,7 +2480,6 @@ def _range_error(rng: VectorLikeFloat, /) -> TypeError | ValueError | None:
     """Return the error for a ``must_be_in_range`` that is not a range, or None if it is one."""
     name = 'must_be_in_range'
     try:
-        check_real(_range_array(rng), name=name)
         _range_bounds(rng, name=name)
     except (TypeError, ValueError) as error:
         text = str(error)
@@ -2498,10 +2500,15 @@ _OPTION_NAMES = {
 }
 
 
-def _shape_option_error(**given: object) -> TypeError | ValueError | None:
+def _shape_option_error(
+    *, shape_is_fixed: bool = False, **given: object
+) -> TypeError | ValueError | None:
     """Return the error for shape options that are invalid or that no array can meet, or None."""
+    if _is_one_size(given.values()):
+        return None
     values = {field: given.get(name) for field, name in _OPTION_NAMES.items()}
-    shapes = values['shape'] if isinstance(values['shape'], list) else [values['shape']]
+    shape = values['shape']
+    shapes = cast('list[object]', shape) if isinstance(shape, list) else [shape]
 
     def parse(
         field: str, convert: Callable[[object, str], int | tuple[int, ...]]
@@ -2515,8 +2522,11 @@ def _shape_option_error(**given: object) -> TypeError | ValueError | None:
         options = _Options(
             ndim=parse('ndim', _sizes),
             shape=None
-            if values['shape'] is None
-            else tuple(_validate_shape_value(cast('_ShapeLike', item)) for item in shapes),
+            if shape is None
+            else tuple(
+                _validate_shape_value(cast('_ShapeLike', item), _OPTION_NAMES['shape'])
+                for item in shapes
+            ),
             reshape_to=parse('reshape_to', _dims),
             broadcast_to=parse('broadcast_to', _dims),
             length=parse('length', _sizes),
@@ -2525,7 +2535,10 @@ def _shape_option_error(**given: object) -> TypeError | ValueError | None:
         )
     except (TypeError, ValueError) as error:
         return error
-    message = _conflict_message(options, _OPTION_NAMES)
+    # An option the caller cannot set is never named
+    fixed = ('shape', 'reshape_to', 'broadcast_to') if shape_is_fixed else ()
+    names = {field: name for field, name in _OPTION_NAMES.items() if field not in fixed}
+    message = _conflict_message(options, names)
     return None if message is None else ValueError(message)
 
 
@@ -2656,7 +2669,8 @@ def _check_integer_fits(
         # The items of a sequence may have been rounded when it became an array
         items = cast('list[float]', _tolist(_asarray_any(given, object).reshape(-1)))
         _check_within(min(items), max(items), limits, dtype, name)
-        if _got_first(array, array != np.floor(cast('npt.NDArray[np.float64]', array))):
+        floats = cast('npt.NDArray[np.float64]', array)
+        if np.ma.filled(floats != np.floor(floats), fill_value=False).any():
             return
     _check_within(low, high, limits, dtype, name)
 
@@ -2674,7 +2688,8 @@ def _check_within(
         if low <= lowest - 1
         else f'less than or equal to {highest}'
     )
-    got = _value_text(low if low <= lowest - 1 else high)
+    # An item of a sequence can be a 0-D array
+    got = _value_text(_asarray_any(low if low <= lowest - 1 else high)[()])
     dtype_name = _dtype_of(dtype).name
     msg = f'{name} values must all be {limit} to have dtype {dtype_name}. Got {got} instead.'
     raise ValueError(msg)

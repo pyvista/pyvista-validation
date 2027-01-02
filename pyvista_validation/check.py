@@ -35,6 +35,7 @@ from pyvista_validation._accelerate import accelerate
 from pyvista_validation._cast_array import _cast_to_numpy
 from pyvista_validation._cast_array import _is_huge_int
 from pyvista_validation._conflicts import _conflict_message
+from pyvista_validation._conflicts import _is_one_size
 from pyvista_validation._conflicts import _Options
 from pyvista_validation._messages import _bound_text
 from pyvista_validation._messages import _count_text
@@ -443,7 +444,9 @@ def check_unique(
         inexact = cast('npt.NDArray[np.inexact]', ordered)
         duplicated = int(np.count_nonzero(np.isnan(inexact))) > 1
     if duplicated:
-        repeated = ordered[1:][(ordered[1:] == ordered[:-1]) | (ordered[1:] != ordered[1:])]
+        masked = isinstance(ordered, np.ma.MaskedArray)
+        unmasked = np.asarray(np.ma.compressed(ordered) if masked else ordered).ravel()
+        repeated = unmasked[1:][(unmasked[1:] == unmasked[:-1]) | (unmasked[1:] != unmasked[1:])]
         msg = (
             f'{name} must not contain duplicate values. '
             f'Got {_value_text(repeated[0])} more than once.'
@@ -489,7 +492,7 @@ def check_finite(array: _ArrayT, /, *, name: str = 'Array') -> _ArrayT:
     array_ = array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
     finite = np.isfinite(array_)
     if not np.all(finite):
-        msg = f'{name} must have finite values.{_got_first(array_, np.logical_not(finite))}'
+        msg = f'{name} must have finite values.{_got_first(array_, finite == np.False_)}'
         raise ValueError(msg)
     return array
 
@@ -698,10 +701,12 @@ def _range_bounds(
             msg = f'{name} must not contain NaN. Got {reprlib.repr(rng)} instead.'
             raise ValueError(msg) from None
         raise
-    if rng_ is rng:
-        return rng_.item(0), rng_.item(1)
-    low, high = _bounds_as_given(rng, rng_)
-    if low > high:
+    given = rng_ is rng
+    low, high = (rng_.item(0), rng_.item(1)) if given else _bounds_as_given(rng, rng_)
+    for bound in (low, high):
+        if type(bound) is not int and type(bound) is not float:
+            _validate_real_value(bound, name)
+    if not given and low > high:
         msg = (
             f'{name} with 2 elements must be sorted in ascending order. '
             f'Got:\n    {reprlib.repr(rng)}'
@@ -1093,9 +1098,9 @@ def check_ndim(
     array_ndim = _cast_to_numpy(array).ndim
     if array_ndim != allowed if isinstance(allowed, int) else array_ndim not in allowed:
         ndims = (allowed,) if isinstance(allowed, int) else allowed
-        msg = _conflict_message(_Options(ndim=ndims), {'ndim': 'ndim'}) or (
-            f'{name} must have {_count_text(ndims, "dimension")}. Got {array_ndim} instead.'
-        )
+        msg = f'{name} must have {_count_text(ndims, "dimension")}. Got {array_ndim} instead.'
+        if not _is_one_size(ndims):
+            msg = _conflict_message(_Options(ndim=ndims), {'ndim': 'ndim'}) or msg
         raise ValueError(msg)
     return array
 
@@ -1559,7 +1564,7 @@ def check_contains(
         allowed = (
             _one_of(map(_value_text, container))
             if isinstance(container, (list, tuple))
-            else f'in {container}'
+            else f'in {_value_text(container) if isinstance(container, str) else container}'
         )
         msg = f'{name} must be {allowed}. Got {_value_text(must_contain)} instead.'
         raise ValueError(msg)
@@ -1656,12 +1661,12 @@ def check_length(
         # Reshape to 1D
         if isinstance(sized, (float, int, np.number, np.bool_)):
             sized = [sized]
-            got = 'a scalar'
+            got = 'a single number'
         elif isinstance(sized, np.ndarray):
             array = cast('npt.NDArray[_Scalar]', sized)
             if array.ndim == 0:
                 sized = array.reshape(1)
-                got = 'a scalar'
+                got = 'a single number' if array.dtype.kind in 'iuf' else 'a single value'
     if must_be_1d:
         check_shape(cast('_ArrayLikeOrScalar', sized), shape=(-1), name=name)
     try:
@@ -1690,15 +1695,15 @@ def check_length(
         required = f'a maximum length of {max_length}'
     else:
         return sized_input
-    options = _Options(
-        length=(exact,) if isinstance(exact, int) else exact,
-        min_length=min_length,
-        max_length=max_length,
-    )
-    names = {'length': 'exact_length', 'min_length': 'min_length', 'max_length': 'max_length'}
-    msg = _conflict_message(options, names) or (
-        f'{name} must have {required}. Got {got or f"length {array_len}"} instead.'
-    )
+    msg = f'{name} must have {required}. Got {got or f"length {array_len}"} instead.'
+    if not _is_one_size((exact, min_length, max_length)):
+        options = _Options(
+            length=(exact,) if isinstance(exact, int) else exact,
+            min_length=min_length,
+            max_length=max_length,
+        )
+        names = {'length': 'exact_length', 'min_length': 'min_length', 'max_length': 'max_length'}
+        msg = _conflict_message(options, names) or msg
     raise ValueError(msg)
 
 
@@ -1707,7 +1712,7 @@ def _shape_is_allowed(a: _Shape, b: _Shape) -> bool:
     return len(a) == len(b) and all(map(lambda x, y: True if x == y else y == -1, a, b))
 
 
-def _validate_shape_value(shape: _ShapeLike | None) -> _Shape:
+def _validate_shape_value(shape: _ShapeLike | None, /, name: str = 'Shape') -> _Shape:
     """Validate shape-like input and return its tuple representation."""
     if shape is None:
         # `None` is used to mean `any shape is allowed` by the array
@@ -1720,15 +1725,12 @@ def _validate_shape_value(shape: _ShapeLike | None) -> _Shape:
     given: object = shape
     try:
         # A list is several shapes, not one
-        dims = None if isinstance(given, list) else _dims(given, 'Shape')
+        dims = None if isinstance(given, list) else _dims(given, name)
     except TypeError:
         dims = None
     if dims is None:
-        check_instance(shape, (int, tuple), name='Shape')
-        if isinstance(shape, tuple):
-            check_iterable_items(shape, int, name='Shape')
         msg = (
-            f'Shape must be an integer or a tuple of integers. Got {reprlib.repr(shape)} instead.'
+            f'{name} must be an integer or a tuple of integers. Got {reprlib.repr(shape)} instead.'
         )
         raise TypeError(msg)
     return (dims,) if isinstance(dims, int) else dims
