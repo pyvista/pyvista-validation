@@ -12,8 +12,30 @@ static int makes_new_array(PyObject *obj)
            (PyArray_IsScalar(obj, Generic) && !PyArray_IsScalar(obj, Void));
 }
 
+/* Whether an array is an np.ma.MaskedArray; none exists until numpy.ma is imported. */
+static inline int is_masked(PyObject *array)
+{
+    if (PyArray_CheckExact(array)) {
+        return 0;
+    }
+    if (cache.ma_MaskedArray == NULL) {
+        PyObject *name = PyUnicode_FromString("numpy.ma");
+        PyObject *module = name == NULL ? NULL : PyImport_GetModule(name);
+        Py_XDECREF(name);
+        if (module != NULL) {
+            cache.ma_MaskedArray = PyObject_GetAttrString(module, "MaskedArray");
+            Py_DECREF(module);
+        }
+        if (cache.ma_MaskedArray == NULL) {
+            PyErr_Clear();
+            return 0;
+        }
+    }
+    return PyObject_TypeCheck(array, (PyTypeObject *)cache.ma_MaskedArray);
+}
+
 /* np.asanyarray or np.asarray, with the copy rule of _cast_to_numpy: a new reference to an
- * array of any dtype but object, or FALLBACK. */
+ * array of any dtype but object and that is not masked, or FALLBACK. */
 static PyObject *as_array(PyObject *obj, int as_any, int copy)
 {
     PyObject *array = PyArray_FromAny(obj, NULL, 0, 0, as_any ? 0 : NPY_ARRAY_ENSUREARRAY, NULL);
@@ -21,7 +43,7 @@ static PyObject *as_array(PyObject *obj, int as_any, int copy)
         PyErr_Clear();
         RETURN_FALLBACK;
     }
-    if (PyArray_TYPE((PyArrayObject *)array) == NPY_OBJECT) {
+    if (PyArray_TYPE((PyArrayObject *)array) == NPY_OBJECT || is_masked(array)) {
         Py_DECREF(array);
         RETURN_FALLBACK;
     }
@@ -45,11 +67,12 @@ static PyObject *as_array(PyObject *obj, int as_any, int copy)
     return array;
 }
 
-/* np.asanyarray of anything but object arrays, for the checks that only read an array. */
+/* np.asanyarray of anything but object and masked arrays, for the checks that only read an
+ * array. */
 static PyObject *any_array(PyObject *obj)
 {
     if (PyArray_Check(obj)) {
-        if (PyArray_TYPE((PyArrayObject *)obj) == NPY_OBJECT) {
+        if (PyArray_TYPE((PyArrayObject *)obj) == NPY_OBJECT || is_masked(obj)) {
             RETURN_FALLBACK;
         }
         return Py_NewRef(obj);
@@ -97,8 +120,8 @@ static int as_double(PyObject *obj, double *value)
 
 /* ---- Shapes ----------------------------------------------------------------------------- */
 
-/* Read an int or a tuple of ints into dims. Returns the count, or -1 when the value is not
- * one the fast path takes (Python then validates or rejects it). */
+/* Read an int or a tuple of ints, none a bool, into dims. Returns the count, or -1 when the
+ * value is not one the fast path takes (Python then validates or rejects it). */
 static int read_dims(PyObject *spec, npy_intp *dims, npy_intp lowest)
 {
     if (PyBool_Check(spec)) {
@@ -177,7 +200,8 @@ static int shape_ok(PyArrayObject *array, PyObject *spec)
 }
 
 /* Read the integers a NumPy integer or an integer array of at most one dimension holds as
- * doubles, for the small specs that name sizes. Returns the count, or -1 for anything else. */
+ * doubles, for the small specs that name sizes. Returns the count, or -1 for anything else,
+ * such as a masked array. */
 static Py_ssize_t read_numbers(PyObject *spec, double **numbers, PyObject **holder)
 {
     if (!PyArray_Check(spec) && !PyArray_IsScalar(spec, Integer)) {
@@ -185,10 +209,11 @@ static Py_ssize_t read_numbers(PyObject *spec, double **numbers, PyObject **hold
     }
     PyArrayObject *array = (PyArrayObject *)PyArray_FromAny(spec, NULL, 0, 0, 0, NULL);
     if (array == NULL) {
-        PyErr_Clear();
-        return -1;
+        PyErr_Clear(); /* GCOV_EXCL_LINE */
+        return -1; /* GCOV_EXCL_LINE */
     }
-    if (!PyTypeNum_ISINTEGER(PyArray_TYPE(array)) || PyArray_NDIM(array) > 1) {
+    if (!PyTypeNum_ISINTEGER(PyArray_TYPE(array)) || PyArray_NDIM(array) > 1 ||
+        is_masked((PyObject *)array)) {
         Py_DECREF(array);
         return -1;
     }
@@ -466,7 +491,8 @@ static int read_out(PyObject *dtype, out_dtype *out)
     return 1;
 }
 
-/* ndarray.astype(dtype, copy=False): a new reference, or FALLBACK. */
+/* ndarray.astype(dtype, copy=False) to a numeric or bool dtype, or the fallback for any other
+ * dtype. */
 static PyObject *cast_to(PyArrayObject *array, const out_dtype *dtype)
 {
     int from = PyArray_TYPE(array);
@@ -474,6 +500,9 @@ static PyObject *cast_to(PyArrayObject *array, const out_dtype *dtype)
     if (from == dtype->typenum && PyTypeNum_ISNUMBER(from) && dtype->native &&
         PyArray_ISNOTSWAPPED(array)) {
         return Py_NewRef((PyObject *)array);
+    }
+    if (!(PyTypeNum_ISNUMBER(dtype->typenum) || dtype->typenum == NPY_BOOL)) {
+        RETURN_FALLBACK;
     }
     Py_INCREF((PyObject *)dtype->descr);
     PyObject *out = PyArray_FromArray(array, dtype->descr, NPY_ARRAY_FORCECAST);

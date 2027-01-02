@@ -552,6 +552,10 @@ static PyObject *fast_check_contains(PyObject *const *args, Py_ssize_t nargs, Py
         PyIter_Check(a[0])) {
         RETURN_FALLBACK;
     }
+    /* Python reads the container again after a decline; leave it what may be read only once */
+    if (!reiterable(a[0])) {
+        RETURN_FALLBACK;
+    }
     int found = PySequence_Contains(a[0], a[1]);
     if (found != 1) {
         PyErr_Clear();
