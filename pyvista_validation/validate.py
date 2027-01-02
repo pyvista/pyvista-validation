@@ -2438,7 +2438,10 @@ def validate_dimensionality(
     fixed = cast('dict[str, object]', kwargs)
     _set_default_kwarg_mandatory(fixed, 'must_be_integer', True)
 
-    as_array = _asarray_any(dimensionality)
+    try:
+        as_array = _asarray_any(dimensionality)
+    except ValueError:
+        as_array = _cast_to_numpy(dimensionality)
     if as_array.dtype.kind == 'U':
         try:
             aliases = cast('list[str]', as_array.ravel().tolist())

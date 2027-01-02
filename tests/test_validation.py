@@ -5332,3 +5332,75 @@ def test_shape_of_any_size_can_be_reshaped_to_an_empty_one():
     assert validate_array(np.zeros((0, 3)), must_have_shape=(0, -1), reshape_to=0).shape == (0,)
     with pytest.raises(ValueError, match=re.escape('must have shape (0, N). Got shape (1, 3)')):
         validate_array(np.zeros((1, 3)), must_have_shape=(0, -1), reshape_to=0)
+
+
+TEXT = ['a', 'b']
+MIXED = np.array([1, 'a'], dtype=object)
+
+
+@pytest.mark.parametrize(
+    ('check', 'message'),
+    [
+        (lambda: check_finite(TEXT), 'Array must have numbers. Got dtype <U1'),
+        (lambda: check_finite(MIXED, name='x'), 'x must have numbers. Got dtype object'),
+        (lambda: check_integer(TEXT, name='x'), 'x must have real numbers. Got dtype <U1'),
+        (lambda: check_integer([1j]), 'Array must have real numbers. Got dtype complex128'),
+        (lambda: check_nonnegative(TEXT, name='x'), 'x must have real numbers. Got dtype <U1'),
+        (lambda: check_greater_than(TEXT, 2**70), 'Array must have real numbers. Got dtype <U1'),
+        (lambda: check_less_than(MIXED, 0), 'Array must have real numbers. Got dtype object'),
+        (lambda: check_range(TEXT, [0, 1]), 'Array must have real numbers. Got dtype <U1'),
+        (
+            lambda: check_sorted(MIXED, name='x'),
+            'x must have values that can be ordered. Got dtype object',
+        ),
+        (
+            lambda: check_unique(MIXED, name='x'),
+            'x must have values that can be ordered. Got dtype object',
+        ),
+        (
+            lambda: validate_array(TEXT, must_be_real=False, must_be_finite=True),
+            'Array must have numbers. Got dtype <U1',
+        ),
+    ],
+)
+def test_unsupported_dtype_is_named(check, message):
+    with pytest.raises(TypeError, match=f'^{re.escape(message)} instead\\.$'):
+        check()
+
+
+@pytest.mark.parametrize(
+    'check',
+    [
+        lambda array: check_shape(array, 3),
+        lambda array: check_subdtype(array, float),
+        lambda array: check_length(array, exact_length=2, must_be_1d=True),
+        validate_dimensionality,
+    ],
+)
+def test_items_of_different_lengths_are_reported(check):
+    with pytest.raises(ValueError, match=r'Its items have different lengths\.$'):
+        check([[1], [1, 2]])
+
+
+@pytest.mark.parametrize('array', [[True], [1j], np.array(['2020'], 'M8[Y]')])
+def test_finite_check_accepts_numbers_that_are_not_real(array):
+    assert check_finite(array) is array
+
+
+@pytest.mark.parametrize('check', [check_finite, check_integer, check_nonnegative])
+def test_error_from_an_array_subclass_is_kept(check):
+    class Refusing(np.ndarray):
+        """An array whose operations all fail."""
+
+        def __array_ufunc__(self, *args, **kwargs):
+            msg = 'not today'
+            raise TypeError(msg)
+
+    with pytest.raises(TypeError, match=r'^not today$'):
+        check(np.array([-1.5, np.nan]).view(Refusing))
+
+
+def test_first_failed_value_follows_the_order_of_the_rows():
+    array = np.asfortranarray([[1.0, np.inf], [np.nan, 1.0]])
+    with pytest.raises(ValueError, match=r'Got inf instead\.$'):
+        check_finite(array)

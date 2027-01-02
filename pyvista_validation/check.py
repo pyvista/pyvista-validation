@@ -356,14 +356,17 @@ def check_sorted(
     first_item = moved[..., :-1]
     second_item = moved[..., 1:]
 
-    if ascending and not strict:
-        is_sorted = np.all(first_item <= second_item)
-    elif ascending and strict:
-        is_sorted = np.all(first_item < second_item)
-    elif not ascending and not strict:
-        is_sorted = np.all(first_item >= second_item)
-    else:  # not ascending and strict
-        is_sorted = np.all(first_item > second_item)
+    try:
+        if ascending and not strict:
+            is_sorted = np.all(first_item <= second_item)
+        elif ascending and strict:
+            is_sorted = np.all(first_item < second_item)
+        elif not ascending and not strict:
+            is_sorted = np.all(first_item >= second_item)
+        else:  # not ascending and strict
+            is_sorted = np.all(first_item > second_item)
+    except TypeError as error:
+        raise _unsupported_error(array_, 'values that can be ordered', name, error) from error
 
     if not is_sorted:
         # Show the array's elements in error msg if array is small
@@ -438,7 +441,10 @@ def check_unique(
         flat = cast('npt.NDArray[_Real]', array_.reshape(-1))
         if (flat[1:] > flat[:-1]).all():
             return array
-    ordered = np.sort(array_, axis=None)
+    try:
+        ordered = np.sort(array_, axis=None)
+    except TypeError as error:
+        raise _unsupported_error(array_, 'values that can be ordered', name, error) from error
     duplicated = bool(np.any(ordered[1:] == ordered[:-1]))
     if not duplicated and equal_nan and ordered.dtype.kind in 'fc':
         inexact = cast('npt.NDArray[np.inexact]', ordered)
@@ -490,7 +496,10 @@ def check_finite(array: _ArrayT, /, *, name: str = 'Array') -> _ArrayT:
 
     """
     array_ = array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
-    finite = np.isfinite(array_)
+    try:
+        finite = np.isfinite(array_)
+    except TypeError as error:
+        raise _unsupported_error(array_, 'numbers', name, error) from error
     if not np.all(finite):
         msg = f'{name} must have finite values.{_got_first(array_, finite == np.False_)}'
         raise ValueError(msg)
@@ -553,10 +562,14 @@ def check_integer(
     elif array_.dtype.kind in 'iu' and type(array_) is np.ndarray:
         # An integer array holds whole numbers
         pass
-    elif not np.array_equal(array_, np.floor(array_)):
-        got = _got_first(array_, array_ != np.floor(array_))
-        msg = f'{name} must have integer-like values.{got}'
-        raise ValueError(msg)
+    else:
+        try:
+            floor = np.floor(array_)
+        except TypeError as error:
+            raise _unsupported_error(array_, 'real numbers', name, error) from error
+        if not np.array_equal(array_, floor):
+            msg = f'{name} must have integer-like values.{_got_first(array_, array_ != floor)}'
+            raise ValueError(msg)
     return array
 
 
@@ -626,7 +639,7 @@ def _nearest_float(number: int, /) -> float:
 
 
 def _all_within_bound(
-    array: _ArrayLikeOrScalar, value: float | _Scalar, upper: bool, strict: bool, /
+    array: _ArrayLikeOrScalar, value: float | _Scalar, upper: bool, strict: bool, name: str, /
 ) -> bool:
     """Return whether every array element is on the allowed side of a real scalar bound."""
     array_: _Reals = array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
@@ -650,7 +663,10 @@ def _all_within_bound(
     if within is None:
         if valid_value is None:
             valid_value = _validate_real_value(value)
-        within = compare(array_, valid_value)
+        try:
+            within = compare(array_, valid_value)
+        except TypeError as error:
+            raise _unsupported_error(array_, 'real numbers', name, error) from error
     return bool(np.all(within))
 
 
@@ -807,7 +823,7 @@ def check_greater_than(
     [1, 2, 3]
 
     """
-    if not _all_within_bound(array, value, False, strict):
+    if not _all_within_bound(array, value, False, strict, name):
         qualifier = '' if strict else ' or equal to'
         got = _bound_text(_outermost(array, upper=False), value)
         msg = f'{name} values must all be greater than{qualifier} {value}. Got {got} instead.'
@@ -868,7 +884,7 @@ def check_less_than(
     [-1, -2, -3]
 
     """
-    if not _all_within_bound(array, value, True, strict):
+    if not _all_within_bound(array, value, True, strict, name):
         qualifier = '' if strict else ' or equal to'
         got = _bound_text(_outermost(array, upper=True), value)
         msg = f'{name} values must all be less than{qualifier} {value}. Got {got} instead.'
@@ -1820,7 +1836,21 @@ def _dtype_of(obj: _DTypeLike | _AnyArrayLikeOrScalar, /) -> np.dtype[np.generic
     try:
         return np.dtype(cast('_DTypeLike', obj))
     except TypeError:
+        pass
+    try:
         return np.asanyarray(obj).dtype
+    except ValueError:
+        return _cast_to_numpy(cast('_AnyArrayLikeOrScalar', obj)).dtype
+
+
+def _unsupported_error(
+    array: npt.NDArray[np.generic[object]], required: str, name: str, error: TypeError, /
+) -> TypeError:
+    """Return an error that names the dtype a check cannot use, or the given one for real numbers."""
+    if array.dtype.kind in 'biuf':
+        # The error comes from an array subclass
+        return error
+    return TypeError(f'{name} must have {required}. Got dtype {array.dtype} instead.')
 
 
 def _issubdtype(dtype: _DTypeLike, base: _DTypeLike, /) -> bool:
@@ -1862,7 +1892,10 @@ def _is_ndim(array: npt.NDArray[_AnyScalarT], ndim: int, /) -> bool:
 
 def _shape_of(array: _AnyArrayLikeOrScalar, /) -> tuple[int, ...]:
     """Return the shape the input would have as an array, without copying it."""
-    shape = np.shape(cast('npt.ArrayLike', array))
+    try:
+        shape = np.shape(cast('npt.ArrayLike', array))
+    except ValueError:
+        return _cast_to_numpy(array).shape
     # Only a number or text is a scalar; anything else that NumPy reads as one is an object
     if not shape and not isinstance(array, (np.ndarray, np.generic, float, int, complex, str)):
         return _cast_to_numpy(array).shape

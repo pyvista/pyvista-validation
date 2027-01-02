@@ -55,5 +55,6 @@ def _count_text(numbers: tuple[int, ...], noun: str, /) -> str:
 def _got_first(array: npt.NDArray[np.generic[object]], failed: npt.ArrayLike, /) -> str:
     """Return the sentence that shows the first value of an array that failed a check."""
     flags: npt.NDArray[np.generic[object]] = np.asarray(np.ma.filled(failed, fill_value=False))
-    found = np.asarray(array).reshape(-1)[flags.reshape(-1).astype(bool)]
-    return f' Got {_value_text(found[0])} instead.' if found.size else ''
+    if not flags.any():
+        return ''
+    return f' Got {_value_text(np.asarray(array).flat[int(np.argmax(flags))])} instead.'
