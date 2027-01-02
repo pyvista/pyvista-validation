@@ -108,8 +108,9 @@ def _reason(options: _Options, /) -> str:
     ndims = {len(shape) for shape in shapes}
     if ndims and options.ndim and ndims.isdisjoint(options.ndim):
         return f' {subject} has {_count_text(tuple(sorted(ndims)), "dimension")}.'
-    if len(shapes) == 1 and options.reshape_to and -1 not in shapes[0] + options.reshape_to:
-        size, new_size = math.prod(shapes[0]), math.prod(options.reshape_to)
+    reshape_to = options.reshape_to
+    if len(shapes) == 1 and reshape_to is not None and -1 not in shapes[0] + reshape_to:
+        size, new_size = math.prod(shapes[0]), math.prod(reshape_to)
         return f' {subject} has {_count_text((size,), "element")}, not {new_size}.'
     possible = _possible_shapes(options)
     if possible and not any(possible):
