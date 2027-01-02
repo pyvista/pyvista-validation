@@ -225,13 +225,14 @@ def _cast_to_numpy(
                 # A structured scalar is a view of the array it comes from
                 out = out.copy()
     except ValueError as e:
-        msg = f'Input cannot be cast as {np.ndarray}.'
+        ragged = ' Its items have different lengths.' if 'inhomogeneous' in str(e) else ''
+        msg = f'Input cannot be cast as {np.ndarray}.{ragged}'
         raise ValueError(msg) from e
     if _is_huge_int(arr) and out.dtype.kind == 'O':
         as_float = _float_array(cast('int', arr))
         out = out if as_float is None else as_float
     if must_be_real and out.dtype.kind not in 'iuf':
-        msg = f'Array must have real numbers. Got dtype {out.dtype.type}'
+        msg = f'Array must have real numbers. Got dtype {out.dtype} instead.'
         raise TypeError(msg)
     if out.dtype.kind == 'O':
         raise _object_array_error(arr)
