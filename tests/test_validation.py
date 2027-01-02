@@ -2104,12 +2104,14 @@ def test_validate_axes_two_vectors_without_normalize_reject_an_unrepresentable_c
 
 @pytest.mark.parametrize('bad', [np.inf, -np.inf, np.nan])
 def test_validate_axes_rejects_non_finite_vectors(bad):
-    for axes in (
-        ([bad, 0, 0], [0, 1, 0]),
-        ([bad, 0, 0], [bad, 0, 0]),
-        ([1, 0, 0], [0, bad, 0], [0, 0, 1]),
+    for axes, name in (
+        ([[bad, 0, 0], [0, 1, 0]], 'Axes Vector[0]'),
+        ([[bad, 0, 0], [bad, 0, 0]], 'Axes Vector[0]'),
+        ([[1, 0, 0], [0, bad, 0], [0, 0, 1]], 'Axes Vector[1]'),
+        ([[[1, 0, 0], [0, bad, 0], [0, 0, 1]]], 'Axes'),
+        ([np.ma.masked_array([1, bad, 0], [0, 1, 0]), [0, 1, 0], [0, 0, 1]], 'Axes'),
     ):
-        with pytest.raises(ValueError, match=re.escape('Axes must have finite values.')):
+        with pytest.raises(ValueError, match=f'^{re.escape(name)} must have finite values'):
             validate_axes(*axes)
 
 
@@ -3298,7 +3300,9 @@ def test_dtype_out_follows_the_casting_rules_of_numpy(source, dtype_out, same_va
 
 
 def test_dtype_out_that_equals_another_object_is_not_taken_for_it():
-    with pytest.raises(TypeError, match="Cannot interpret 'True' as a data type"):
+    with pytest.raises(
+        TypeError, match=r'dtype_out must be a dtype that an array can have\. Got True'
+    ):
         validate_array([1.5], dtype_out=True)
     match = re.escape('less than or equal to 127 to have dtype int8.')
     with pytest.raises(ValueError, match=match):
@@ -3353,7 +3357,7 @@ def test_integers_beyond_one_integer_dtype_reshaped_then_broadcast(broadcast_to)
 
 
 def test_dtype_out_that_is_no_dtype():
-    with pytest.raises(TypeError, match='Field elements must be 2- or 3-tuples'):
+    with pytest.raises(TypeError, match='dtype_out must be a dtype that an array can have'):
         validate_array([2.0**63], dtype_out=[1, 2])
 
 
@@ -3788,11 +3792,11 @@ def test_checks_keep_accepting_containers():
 def test_check_subdtype_rejects_none():
     with pytest.raises(TypeError, match=r'Input must be a dtype or an array. Got None instead.'):
         check_subdtype(None, float)
-    match = 'The base dtype must be a dtype or a sequence of dtypes. Got None instead.'
+    match = 'base_dtype must be a dtype or a sequence of dtypes. Got None instead.'
     for base in (None, [float, None], (None, float)):
         with pytest.raises(TypeError, match=match):
             check_subdtype(float, base)
-    with pytest.raises(TypeError, match=match):
+    with pytest.raises(TypeError, match=match.replace('base_dtype', 'must_have_dtype')):
         validate_array([1.0], must_have_dtype=[float, None])
 
 
@@ -4054,10 +4058,11 @@ def test_validate_axes_normalize_keeps_the_memory_layout():
     assert np.array_equal(normalized, transposed / 2)
 
 
-def test_duplicate_keyword_error_names_the_function():
-    match = r'pyvista_validation\.check\.check_sorted\(\) got multiple values'
-    with pytest.raises(TypeError, match=match):
-        validate_array(0, must_be_sorted={'name': 'x'})
+@pytest.mark.parametrize('key', ['name', 'nope'])
+def test_unknown_key_of_must_be_sorted_is_named(key):
+    match = f"must_be_sorted can only have the keys 'ascending', 'strict' and 'axis'. Got '{key}'"
+    with pytest.raises(TypeError, match=re.escape(match)):
+        validate_array(0, must_be_sorted={key: 'x'})
     assert validate_array.__qualname__ == 'validate_array'
 
 
@@ -4684,7 +4689,7 @@ def test_check_ndim_with_one_number_of_dimensions(array, ndim):
 def test_check_ndim_rejects_what_is_not_an_array_or_a_number_of_dimensions():
     with pytest.raises(TypeError, match='Object arrays are not supported'):
         check_ndim(np.array([1], dtype=object), 1)
-    with pytest.raises(ValueError, match='Input cannot be cast'):
+    with pytest.raises(ValueError, match='Array cannot be cast'):
         check_ndim([[1, 2], [3]], 1)
     for wrong in (True, 1.0, 2.0):
         with pytest.raises(TypeError, match='ndim must be an integer'):
@@ -5404,3 +5409,117 @@ def test_first_failed_value_follows_the_order_of_the_rows():
     array = np.asfortranarray([[1.0, np.inf], [np.nan, 1.0]])
     with pytest.raises(ValueError, match=r'Got inf instead\.$'):
         check_finite(array)
+
+
+@pytest.mark.parametrize(
+    ('check', 'message'),
+    [
+        (lambda: validate_number(None, name='radius'), 'Got None when casting radius to a NumPy'),
+        (lambda: validate_array3([1, [2, 3]], name='center'), 'center cannot be cast as'),
+        (lambda: check_finite(None, name='x'), 'Got None when casting x to a NumPy'),
+        (lambda: check_shape(None, 3, name='x'), 'Got None when casting x to a NumPy'),
+        (lambda: check_ndim([[1], [1, 2]], 1, name='x'), 'x cannot be cast as'),
+        (lambda: check_range([1], [None, 1]), 'Got [None, 1] when casting Range to a NumPy'),
+        (lambda: check_less_than(1, None), 'Got None when casting Value to a NumPy'),
+        (lambda: validate_dimensionality([[1], [1, 2]], name='dim'), 'dim cannot be cast as'),
+        (
+            lambda: validate_array([1], must_be_in_range=[None, 1]),
+            'Got [None, 1] when casting must_be_in_range to a NumPy',
+        ),
+        (
+            lambda: validate_array(2**70, to_list=True, dtype_out=bool, name='x'),
+            'when casting x to a NumPy',
+        ),
+    ],
+)
+def test_cast_error_names_the_argument(check, message):
+    with pytest.raises((TypeError, ValueError), match=re.escape(message)):
+        check()
+
+
+@pytest.mark.parametrize(
+    ('check', 'message'),
+    [
+        (
+            lambda: validate_array('a', must_have_dtype=float),
+            "Array must have a dtype that is a subtype of <class 'float'>. Got dtype <U1 instead.",
+        ),
+        (
+            lambda: validate_array([True], must_have_dtype=bool),
+            "must_have_dtype=<class 'bool'> and must_be_real=True cannot both be met.",
+        ),
+        (
+            lambda: validate_array([True], must_have_dtype=[bool, float]),
+            'Array must have real numbers. Got dtype bool instead.',
+        ),
+        (
+            lambda: validate_array(1, must_have_dtype=[float, 'nope']),
+            "must_have_dtype must be a dtype or a sequence of dtypes. Got 'nope' instead.",
+        ),
+        (
+            lambda: check_subdtype(1, 'nope'),
+            "base_dtype must be a dtype or a sequence of dtypes. Got 'nope' instead.",
+        ),
+        (
+            lambda: validate_array(1, dtype_out=5),
+            'dtype_out must be a dtype that an array can have. Got 5 instead.',
+        ),
+        (
+            lambda: validate_array(2**70, dtype_out='nope'),
+            "dtype_out must be a dtype that an array can have. Got 'nope' instead.",
+        ),
+    ],
+)
+def test_dtype_option_at_fault_is_named(check, message):
+    with pytest.raises(TypeError, match=f'^{re.escape(message)}$'):
+        check()
+
+
+def test_nan_is_blamed_for_an_array_that_is_not_sorted():
+    with pytest.raises(
+        ValueError, match=r'^x must not contain NaN to be sorted in ascending order'
+    ):
+        check_sorted([1, np.nan, 3], name='x')
+
+
+def test_masked_nan_is_not_blamed_for_an_array_that_is_not_sorted():
+    with pytest.raises(ValueError, match=r'^Array with 3 elements must be sorted'):
+        check_sorted(np.ma.masked_array([np.nan, 3, 1], mask=[True, False, False]))
+
+
+@pytest.mark.parametrize(
+    ('check', 'error', 'message'),
+    [
+        (lambda: check_contains(5, must_contain=1), TypeError, 'Container must be a container. '),
+        (
+            lambda: check_contains('abc', must_contain=1),
+            TypeError,
+            "Input cannot be looked up in 'abc'. Got 1 instead.",
+        ),
+        (
+            lambda: check_contains(np.eye(3), must_contain=np.array([1, 2]), name='x'),
+            ValueError,
+            'x cannot be looked up in array(',
+        ),
+        (
+            lambda: check_instance(5, 5),
+            TypeError,
+            'The required type must be a type or a tuple of types. Got 5 instead.',
+        ),
+        (
+            lambda: check_iterable_items(np.array(5), int, name='x'),
+            TypeError,
+            'x must be an iterable. Got an array with 0 dimensions instead.',
+        ),
+    ],
+)
+def test_error_of_a_check_that_cannot_run_is_ours(check, error, message):
+    with pytest.raises(error, match=f'^{re.escape(message)}'):
+        check()
+
+
+@pytest.mark.parametrize('tolerance', [-1, 0, np.nan, 'a', None])
+def test_invalid_tolerance_is_not_blamed_on_the_rotation(tolerance):
+    with pytest.raises((TypeError, ValueError), match='tolerance') as error:
+        validate_rotation(np.eye(3), tolerance=tolerance)
+    assert 'Rotation' not in str(error.value)

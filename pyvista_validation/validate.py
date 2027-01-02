@@ -44,6 +44,7 @@ from pyvista_validation._messages import _one_of
 from pyvista_validation._messages import _shape_text
 from pyvista_validation._messages import _value_text
 from pyvista_validation.check import _FLOAT64_EXACT
+from pyvista_validation.check import _base_dtype_error
 from pyvista_validation.check import _dims
 from pyvista_validation.check import _dtype_of
 from pyvista_validation.check import _issubdtype
@@ -53,6 +54,7 @@ from pyvista_validation.check import _sizes
 from pyvista_validation.check import _validate_shape_value
 from pyvista_validation.check import check_contains
 from pyvista_validation.check import check_finite
+from pyvista_validation.check import check_greater_than
 from pyvista_validation.check import check_integer
 from pyvista_validation.check import check_length
 from pyvista_validation.check import check_ndim
@@ -842,13 +844,19 @@ def validate_array(
     array([ 1,  2,  3,  5,  8, 13])
 
     """
-    arr_out = _cast_to_numpy(arr, as_any=as_any, copy=copy)
-    if must_be_real:
-        check_real(arr_out, name=name)
+    arr_out = _cast_to_numpy(arr, as_any=as_any, copy=copy, name=name)
 
-    # Check dtype
+    # Check the dtype that is asked for first, which says more than that it is real
     if must_have_dtype is not None:
-        check_subdtype(arr_out, must_have_dtype, name=name)
+        try:
+            check_subdtype(arr_out, must_have_dtype, name=name)
+        except TypeError as failed:
+            raise _base_dtype_error(must_have_dtype, 'must_have_dtype') or failed from None
+    if must_be_real:
+        try:
+            check_real(arr_out, name=name)
+        except TypeError as failed:
+            raise _real_dtype_error(must_have_dtype) or failed from None
 
     try:
         # Check the shape
@@ -946,6 +954,13 @@ def validate_array(
             raise
     if must_be_sorted is not None and must_be_sorted is not False:  # type: ignore[redundant-expr]
         if isinstance(must_be_sorted, Mapping):
+            unknown = [key for key in must_be_sorted if key not in _SORTED_OPTIONS]
+            if unknown:
+                msg = (
+                    "must_be_sorted can only have the keys 'ascending', 'strict' and 'axis'. "
+                    f'Got {reprlib.repr(unknown[0])} instead.'
+                )
+                raise TypeError(msg)
             check_sorted(arr_out, **must_be_sorted, name=name)
         elif not isinstance(must_be_sorted, (bool, np.bool_)):
             msg = (  # type: ignore[unreachable]
@@ -959,10 +974,13 @@ def validate_array(
         check_unique(arr_out, name=name)
 
     # Process output
+    invalid = _dtype_out_error(dtype_out) if _is_huge_int(arr) else None
+    if invalid is not None:
+        raise invalid
     if _is_huge_int(arr) and (dtype_out is None or not _issubdtype(dtype_out, np.floating)):
         # No integer array holds the value: only a list or tuple returns it unchanged
         if not (dtype_out is None or dtype_out is int) or not (to_tuple or to_list):
-            raise _object_array_error(arr)
+            raise _object_array_error(arr, name)
         listed: object = np.full(arr_out.shape, arr, dtype=object).tolist()
         return cast('_AnyArrayOut', _to_tuple(listed) if to_tuple else listed)
     integers = None
@@ -991,7 +1009,10 @@ def validate_array(
             arr_out = _astype_integer(arr_out, dtype_out, name, arr)
         else:
             # Copy was done earlier, so don't do it again here
-            arr_out = _astype(arr_out, dtype_out)
+            try:
+                arr_out = _astype(arr_out, dtype_out)
+            except TypeError as failed:
+                raise _dtype_out_error(dtype_out) or failed from None
     if to_tuple:
         return _cast_to_tuple(arr_out)
     if to_list:
@@ -1094,12 +1115,9 @@ def validate_axes(
         axes_array = validate_array(axes[0], must_have_shape=(3, 3), name=name)
     else:
         vectors = np.zeros((3, 3))
-        vectors[0] = validate_array3(axes[0], name=f'{name} Vector[0]')
-        vectors[1] = validate_array3(axes[1], name=f'{name} Vector[1]')
-        if len(axes) == 3:
-            vectors[2] = validate_array3(axes[2], name=f'{name} Vector[2]')
-        else:
-            check_finite(vectors, name=name)
+        for i, axis in enumerate(axes):
+            vectors[i] = validate_array3(axis, must_be_finite=True, name=f'{name} Vector[{i}]')
+        if len(axes) == 2:
             rows = vectors[:2] if must_have_orientation == 'right' else vectors[1::-1]
             first, second = _scale_rows(rows)
             third = np.cross(first, second)
@@ -1237,6 +1255,7 @@ def validate_rotation(
     check_contains(
         ['right', 'left', None], must_contain=must_have_handedness, name='must_have_handedness'
     )
+    check_greater_than(tolerance, 0, name='tolerance')
     rotation_matrix = validate_transform3x3(rotation, name=name)
     # The checks below are done in floating point; the input dtype is kept for the output
     matrix = rotation_matrix.astype(np.float64, copy=False).reshape((3, 3))
@@ -2441,7 +2460,7 @@ def validate_dimensionality(
     try:
         as_array = _asarray_any(dimensionality)
     except ValueError:
-        as_array = _cast_to_numpy(dimensionality)
+        as_array = _cast_to_numpy(dimensionality, name=kwargs['name'])
     if as_array.dtype.kind == 'U':
         try:
             aliases = cast('list[str]', as_array.ravel().tolist())
@@ -2486,7 +2505,7 @@ def _range_error(rng: VectorLikeFloat, /) -> TypeError | ValueError | None:
         _range_bounds(rng, name=name)
     except (TypeError, ValueError) as error:
         text = str(error)
-        msg = text if text.startswith(name) else f'{name} is not a valid range. {text}'
+        msg = text if name in text else f'{name} is not a valid range. {text}'
         return TypeError(msg) if isinstance(error, TypeError) else ValueError(msg)
     return None
 
@@ -2777,6 +2796,35 @@ def _exact_integers(
     if reshape_to is not None:
         shaped = shaped.reshape(reshape_to)
     return _tolist(np.broadcast_to(shaped, array.shape))
+
+
+# The options of ``check_sorted`` that ``must_be_sorted`` can hold.
+_SORTED_OPTIONS = frozenset({'ascending', 'strict', 'axis'})
+
+
+def _real_dtype_error(
+    must_have_dtype: _DTypeLike | tuple[_DTypeLike, ...] | list[_DTypeLike] | None, /
+) -> TypeError | None:
+    """Return the error for a ``must_have_dtype`` with no real numbers, or None if it has some."""
+    if must_have_dtype is None:
+        return None
+    given = must_have_dtype if isinstance(must_have_dtype, (tuple, list)) else [must_have_dtype]
+    if any(_issubdtype(real, base) for real in 'bhilqBHILQefdg' for base in given):
+        return None
+    return TypeError(
+        f'must_have_dtype={reprlib.repr(must_have_dtype)} and must_be_real=True cannot both be met.'
+    )
+
+
+def _dtype_out_error(dtype_out: _DTypeLike | None, /) -> TypeError | None:
+    """Return the error for a ``dtype_out`` that no array can have, or None if one can."""
+    try:
+        if dtype_out is not None:
+            _dtype(dtype_out)
+    except TypeError:
+        got = reprlib.repr(dtype_out)
+        return TypeError(f'dtype_out must be a dtype that an array can have. Got {got} instead.')
+    return None
 
 
 def _astype(array: npt.NDArray[_AnyScalar], dtype: _DTypeLike, /) -> npt.NDArray[_AnyScalar]:

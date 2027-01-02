@@ -178,15 +178,36 @@ def check_subdtype(
     if input_obj is None:
         msg = f'{name} must be a dtype or an array. Got None instead.'  # type: ignore[unreachable]
         raise TypeError(msg)
-    input_dtype = _dtype_of(input_obj)
+    input_dtype = _dtype_of(input_obj, name)
     if not isinstance(base_dtype, (tuple, list)):
         base_dtype = [base_dtype]
-    if any(base is None for base in base_dtype):
-        msg = 'The base dtype must be a dtype or a sequence of dtypes. Got None instead.'
-        raise TypeError(msg)
-    if not any(_issubdtype(input_dtype, base) for base in base_dtype):
-        raise _subdtype_error(input_dtype, base_dtype, name)
-    return input_obj
+    try:
+        # NumPy reads None as float64
+        if not any(base is None for base in base_dtype) and any(
+            _issubdtype(input_dtype, base) for base in base_dtype
+        ):
+            return input_obj
+    except TypeError:
+        pass
+    invalid = _base_dtype_error(base_dtype, 'base_dtype')
+    raise _subdtype_error(input_dtype, base_dtype, name) if invalid is None else invalid
+
+
+def _base_dtype_error(
+    base_dtype: _DTypeLike | tuple[_DTypeLike, ...] | list[_DTypeLike], name: str, /
+) -> TypeError | None:
+    """Return the error for a base dtype that is not one, or None if all are."""
+    bases: Iterable[object] = base_dtype if isinstance(base_dtype, (tuple, list)) else [base_dtype]
+    for base in bases:
+        try:
+            if base is not None:
+                _issubdtype(float, cast('_DTypeLike', base))
+                continue
+        except TypeError:
+            pass
+        got = reprlib.repr(base)
+        return TypeError(f'{name} must be a dtype or a sequence of dtypes. Got {got} instead.')
+    return None
 
 
 def _subdtype_error(
@@ -262,7 +283,7 @@ def check_real(array: _AnyArrayT, /, *, name: str = 'Array') -> _AnyArrayT:
     [1, 2, 3]
 
     """
-    array_ = array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
+    array_ = array if isinstance(array, np.ndarray) else _cast_to_numpy(array, name=name)
     if array_.dtype.kind in 'iuf':
         return array
     msg = f'{name} must have real numbers. Got dtype {array_.dtype} instead.'
@@ -327,7 +348,7 @@ def check_sorted(
 
     """
     array_: npt.NDArray[_AnyDType] = (
-        array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
+        array if isinstance(array, np.ndarray) else _cast_to_numpy(array, name=name)
     )
     ndim = array_.ndim
     if ndim == 0:
@@ -373,8 +394,12 @@ def check_sorted(
         msg_body = f'with {array_.size} elements'
         order = 'ascending' if ascending else 'descending'
         strict_ = 'strict ' if strict else ''
+        if array_.dtype.kind == 'f' and np.isnan(cast('_Reals', array_)).any():
+            msg_body = 'must not contain NaN to'
+        else:
+            msg_body = f'{msg_body} must'
         msg = (
-            f'{name} {msg_body} must be sorted in {strict_}{order} order. '
+            f'{name} {msg_body} be sorted in {strict_}{order} order. '
             f'Got:\n    {reprlib.repr(array_)}'
         )
         raise ValueError(msg)
@@ -430,7 +455,7 @@ def check_unique(
 
     """
     array_: npt.NDArray[_AnyDType] = (
-        array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
+        array if isinstance(array, np.ndarray) else _cast_to_numpy(array, name=name)
     )
     # Strictly increasing numbers are all different and hold no NaN
     if (
@@ -495,7 +520,7 @@ def check_finite(array: _ArrayT, /, *, name: str = 'Array') -> _ArrayT:
     [1, 2, 3]
 
     """
-    array_ = array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
+    array_ = array if isinstance(array, np.ndarray) else _cast_to_numpy(array, name=name)
     try:
         finite = np.isfinite(array_)
     except TypeError as error:
@@ -555,7 +580,7 @@ def check_integer(
     [1.0, 2.0]
 
     """
-    array_ = array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
+    array_ = array if isinstance(array, np.ndarray) else _cast_to_numpy(array, name=name)
     if strict:
         if array_.dtype.kind not in 'iu':
             raise _subdtype_error(array_.dtype, [np.integer], name)
@@ -613,7 +638,7 @@ def check_nonnegative(array: _ArrayT, /, *, name: str = 'Array') -> _ArrayT:
 
 def _validate_real_value(scalar: float | _Scalar, name: str = 'Value') -> npt.NDArray[_Scalar]:
     """Cast a real scalar to a 0-D array, raising if it is not a real number."""
-    valid_scalar: npt.NDArray[_Scalar] = _cast_to_numpy(scalar)
+    valid_scalar: npt.NDArray[_Scalar] = _cast_to_numpy(scalar, name=name)
     check_shape(valid_scalar, (), name=name)
     check_real(valid_scalar, name=name)
     return valid_scalar
@@ -642,7 +667,7 @@ def _all_within_bound(
     array: _ArrayLikeOrScalar, value: float | _Scalar, upper: bool, strict: bool, name: str, /
 ) -> bool:
     """Return whether every array element is on the allowed side of a real scalar bound."""
-    array_: _Reals = array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
+    array_: _Reals = array if isinstance(array, np.ndarray) else _cast_to_numpy(array, name=name)
     compare = _COMPARISONS[upper, strict]
     bound: float
     valid_value: _Reals | None
@@ -708,7 +733,7 @@ def _range_bounds(
     rng: VectorLikeFloat, /, *, name: str = 'Range'
 ) -> tuple[float | _Scalar, float | _Scalar]:
     """Return the two bounds of a range, raising if it is not an ordered pair of numbers."""
-    rng_ = rng if isinstance(rng, np.ndarray) else _range_array(rng)
+    rng_ = rng if isinstance(rng, np.ndarray) else _range_array(rng, name)
     check_shape(rng_, 2, name=name)
     try:
         check_sorted(rng_, name=name)
@@ -731,10 +756,10 @@ def _range_bounds(
     return low, high
 
 
-def _range_array(rng: VectorLikeFloat, /) -> _Reals:
+def _range_array(rng: VectorLikeFloat, name: str, /) -> _Reals:
     """Cast a range to an array, with an integer beyond 64 bits as the float nearest it."""
     try:
-        return _cast_to_numpy(rng)
+        return _cast_to_numpy(rng, name=name)
     except TypeError:
         if not (isinstance(rng, (list, tuple)) and all(map(_is_real_number, rng))):
             raise
@@ -954,7 +979,7 @@ def check_range(
     """
     low, high = _range_bounds(rng)
     as_given = isinstance(array, np.ndarray) or (type(array) is int and _is_huge_int(array))
-    array_ = array if as_given else _cast_to_numpy(array)
+    array_ = array if as_given else _cast_to_numpy(array, name=name)
     check_greater_than(array_, low, strict=strict_lower, name=name)
     check_less_than(array_, high, strict=strict_upper, name=name)
     return array
@@ -1025,7 +1050,7 @@ def check_shape(
     if not isinstance(shape, list):
         shape = [shape]
 
-    array_shape = _shape_of(array)
+    array_shape = _shape_of(array, name)
     allowed: list[_Shape] = []
     for input_shape in shape:
         valid_shape = _validate_shape_value(input_shape)
@@ -1111,7 +1136,7 @@ def check_ndim(
 
     """
     allowed = ndim if type(ndim) is int else _sizes(ndim, 'ndim')
-    array_ndim = _cast_to_numpy(array).ndim
+    array_ndim = _cast_to_numpy(array, name=name).ndim
     if array_ndim != allowed if isinstance(allowed, int) else array_ndim not in allowed:
         ndims = (allowed,) if isinstance(allowed, int) else allowed
         msg = f'{name} must have {_count_text(ndims, "dimension")}. Got {array_ndim} instead.'
@@ -1388,7 +1413,14 @@ def check_instance(
         raise TypeError(msg)
     if isinstance(classinfo, UnionType) or get_origin(classinfo) is Union:
         classinfo = _union_members(classinfo)
-    is_instance = isinstance(obj, classinfo)
+    try:
+        is_instance = isinstance(obj, classinfo)
+    except TypeError as error:
+        msg = (
+            f'The required type must be a type or a tuple of types. '
+            f'Got {reprlib.repr(classinfo)} instead.'
+        )
+        raise TypeError(msg) from error
     classes = classinfo if isinstance(classinfo, tuple) else (classinfo,)
     if is_instance if allow_subclass else type(obj) in classes:
         return obj
@@ -1523,6 +1555,9 @@ def check_iterable_items(
     items = check_iterable(iterable_obj, name=name)
     if type(items) is not list and type(items) is not tuple and isinstance(items, Iterator):
         raise _iterator_error(items, name)
+    if isinstance(items, np.ndarray) and items.ndim == 0:
+        msg = f'{name} must be an iterable. Got an array with 0 dimensions instead.'
+        raise TypeError(msg)
     for item in items:
         check_instance(item, item_type, allow_subclass=allow_subclass, name=f'All items of {name}')
     return items
@@ -1576,15 +1611,24 @@ def check_contains(
         and isinstance(container, Iterator)
     ):
         raise _iterator_error(container, 'Container')
-    if must_contain not in container:
-        allowed = (
-            _one_of(map(_value_text, container))
-            if isinstance(container, (list, tuple))
-            else f'in {_value_text(container) if isinstance(container, str) else container}'
-        )
-        msg = f'{name} must be {allowed}. Got {_value_text(must_contain)} instead.'
-        raise ValueError(msg)
-    return must_contain
+    try:
+        if must_contain in container:
+            return must_contain
+    except (TypeError, ValueError) as error:
+        given: object = container
+        if not isinstance(given, (Container, Iterable)):
+            msg = f'Container must be a container. Got {type(given)} instead.'
+            raise TypeError(msg) from None
+        shown = reprlib.repr(container)
+        msg = f'{name} cannot be looked up in {shown}. Got {reprlib.repr(must_contain)} instead.'
+        raise (TypeError if isinstance(error, TypeError) else ValueError)(msg) from error
+    allowed = (
+        _one_of(map(_value_text, container))
+        if isinstance(container, (list, tuple))
+        else f'in {_value_text(container) if isinstance(container, str) else container}'
+    )
+    msg = f'{name} must be {allowed}. Got {_value_text(must_contain)} instead.'
+    raise ValueError(msg)
 
 
 def check_length(
@@ -1831,7 +1875,9 @@ def _union_members(classinfo: _ClassInfo, /) -> tuple[type[object], ...]:
     return cast('tuple[type[object], ...]', get_args(classinfo))
 
 
-def _dtype_of(obj: _DTypeLike | _AnyArrayLikeOrScalar, /) -> np.dtype[np.generic[object]]:
+def _dtype_of(
+    obj: _DTypeLike | _AnyArrayLikeOrScalar, name: str | None = None, /
+) -> np.dtype[np.generic[object]]:
     """Return the dtype of a dtype-like object, or of the array an array-like casts to."""
     try:
         return np.dtype(cast('_DTypeLike', obj))
@@ -1840,7 +1886,7 @@ def _dtype_of(obj: _DTypeLike | _AnyArrayLikeOrScalar, /) -> np.dtype[np.generic
     try:
         return np.asanyarray(obj).dtype
     except ValueError:
-        return _cast_to_numpy(cast('_AnyArrayLikeOrScalar', obj)).dtype
+        return _cast_to_numpy(cast('_AnyArrayLikeOrScalar', obj), name=name).dtype
 
 
 def _unsupported_error(
@@ -1890,15 +1936,15 @@ def _is_ndim(array: npt.NDArray[_AnyScalarT], ndim: int, /) -> bool:
     return array.ndim == ndim
 
 
-def _shape_of(array: _AnyArrayLikeOrScalar, /) -> tuple[int, ...]:
+def _shape_of(array: _AnyArrayLikeOrScalar, name: str, /) -> tuple[int, ...]:
     """Return the shape the input would have as an array, without copying it."""
     try:
         shape = np.shape(cast('npt.ArrayLike', array))
     except ValueError:
-        return _cast_to_numpy(array).shape
+        return _cast_to_numpy(array, name=name).shape
     # Only a number or text is a scalar; anything else that NumPy reads as one is an object
     if not shape and not isinstance(array, (np.ndarray, np.generic, float, int, complex, str)):
-        return _cast_to_numpy(array).shape
+        return _cast_to_numpy(array, name=name).shape
     return shape
 
 
