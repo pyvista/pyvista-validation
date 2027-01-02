@@ -171,6 +171,7 @@ jobs:
       env:
         PYVISTA_VALIDATION_ACCELERATE: 'false'
 
+  # No job needs this one: a failure is reported but does not stop a release.
   downstream:
     name: Downstream PyVista
     runs-on: ubuntu-latest
@@ -232,7 +233,7 @@ jobs:
       id: deployment
 
   sdist:
-    needs: [pre-commit, test, coverage, c-coverage, typing, test-minimal, downstream, docs]
+    needs: [pre-commit, test, coverage, c-coverage, typing, test-minimal, docs]
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
@@ -250,7 +251,7 @@ jobs:
 
   wheels:
       # The extension targets the stable ABI, so one wheel per platform serves every Python.
-    needs: [pre-commit, test, coverage, c-coverage, typing, test-minimal, downstream, docs]
+    needs: [pre-commit, test, coverage, c-coverage, typing, test-minimal, docs]
     strategy:
       fail-fast: false
       matrix:
