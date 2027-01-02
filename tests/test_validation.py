@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 from fractions import Fraction
+import gc
 import importlib.util
 import itertools
 import math
@@ -12,11 +14,13 @@ import struct
 import subprocess
 import sys
 import types
+import typing
 from typing import NamedTuple
 from typing import Optional
 from typing import Union
 from typing import get_args
 import warnings
+import weakref
 
 import numpy as np
 import pytest
@@ -1259,7 +1263,7 @@ def test_cast_to_numpy_must_be_real():
     match = 'Array must have real numbers. Got dtype complex128 instead.'
     with pytest.raises(TypeError, match=match):
         _ = _cast_to_numpy([0, 1 + 1j], must_be_real=True)
-    match = 'Array must have real numbers. Got dtype <U3 instead.'
+    match = 'Array must have real numbers. Got dtype str instead.'
     with pytest.raises(TypeError, match=match):
         _ = _cast_to_numpy('abc', must_be_real=True)
 
@@ -4970,7 +4974,7 @@ def test_integer_limit_is_blamed_only_on_a_value_beyond_it():
 
 def test_message_of_a_ragged_sequence_says_so():
     match = re.escape(
-        "cannot be cast as <class 'numpy.ndarray'>. Its items have different lengths."
+        "cannot be cast as <class 'numpy.ndarray'>. Its items have different shapes."
     )
     with pytest.raises(ValueError, match=match):
         validate_array([[1], [1, 2]])
@@ -5322,8 +5326,8 @@ def test_dimensionality_message_lists_the_values_only_for_the_default_range():
 @pytest.mark.parametrize(
     ('rng', 'error', 'message'),
     [
-        ([[1, 2], [3]], ValueError, 'Its items have different lengths.'),
-        (['a', 'b'], TypeError, 'must have real numbers. Got dtype <U1 instead.'),
+        ([[1, 2], [3]], ValueError, 'Its items have different shapes.'),
+        (['a', 'b'], TypeError, 'must have real numbers. Got dtype str instead.'),
     ],
 )
 def test_invalid_range_option_is_named(rng, error, message):
@@ -5358,14 +5362,14 @@ MIXED = np.array([1, 'a'], dtype=object)
 @pytest.mark.parametrize(
     ('check', 'message'),
     [
-        (lambda: check_finite(TEXT), 'Array must have numbers. Got dtype <U1'),
+        (lambda: check_finite(TEXT), 'Array must have numbers. Got dtype str'),
         (lambda: check_finite(MIXED, name='x'), 'x must have numbers. Got dtype object'),
-        (lambda: check_integer(TEXT, name='x'), 'x must have real numbers. Got dtype <U1'),
+        (lambda: check_integer(TEXT, name='x'), 'x must have real numbers. Got dtype str'),
         (lambda: check_integer([1j]), 'Array must have real numbers. Got dtype complex128'),
-        (lambda: check_nonnegative(TEXT, name='x'), 'x must have real numbers. Got dtype <U1'),
-        (lambda: check_greater_than(TEXT, 2**70), 'Array must have real numbers. Got dtype <U1'),
+        (lambda: check_nonnegative(TEXT, name='x'), 'x must have real numbers. Got dtype str'),
+        (lambda: check_greater_than(TEXT, 2**70), 'Array must have real numbers. Got dtype str'),
         (lambda: check_less_than(MIXED, 0), 'Array must have real numbers. Got dtype object'),
-        (lambda: check_range(TEXT, [0, 1]), 'Array must have real numbers. Got dtype <U1'),
+        (lambda: check_range(TEXT, [0, 1]), 'Array must have real numbers. Got dtype str'),
         (
             lambda: check_sorted(MIXED, name='x'),
             'x must have values that can be ordered. Got dtype object',
@@ -5376,7 +5380,7 @@ MIXED = np.array([1, 'a'], dtype=object)
         ),
         (
             lambda: validate_array(TEXT, must_be_real=False, must_be_finite=True),
-            'Array must have numbers. Got dtype <U1',
+            'Array must have numbers. Got dtype str',
         ),
     ],
 )
@@ -5394,8 +5398,8 @@ def test_unsupported_dtype_is_named(check, message):
         validate_dimensionality,
     ],
 )
-def test_items_of_different_lengths_are_reported(check):
-    with pytest.raises(ValueError, match=r'Its items have different lengths\.$'):
+def test_items_of_different_shapes_are_reported(check):
+    with pytest.raises(ValueError, match=r'Its items have different shapes\.$'):
         check([[1], [1, 2]])
 
 
@@ -5413,8 +5417,9 @@ def test_error_from_an_array_subclass_is_kept(check):
             msg = 'not today'
             raise TypeError(msg)
 
-    with pytest.raises(TypeError, match=r'^not today$'):
+    with pytest.raises(TypeError, match=r'^not today$') as error:
         check(np.array([-1.5, np.nan]).view(Refusing))
+    assert error.value.__cause__ is None
 
 
 def test_first_failed_value_follows_the_order_of_the_rows():
@@ -5454,7 +5459,7 @@ def test_cast_error_names_the_argument(check, message):
     [
         (
             lambda: validate_array('a', must_have_dtype=float),
-            "Array must have a dtype that is a subtype of <class 'float'>. Got dtype <U1 instead.",
+            "Array must have a dtype that is a subtype of <class 'float'>. Got dtype str instead.",
         ),
         (
             lambda: validate_array([True], must_have_dtype=bool),
@@ -5502,7 +5507,11 @@ def test_masked_nan_is_not_blamed_for_an_array_that_is_not_sorted():
 @pytest.mark.parametrize(
     ('check', 'error', 'message'),
     [
-        (lambda: check_contains(5, must_contain=1), TypeError, 'Container must be a container. '),
+        (
+            lambda: check_contains(5, must_contain=1),
+            TypeError,
+            'Container must be a list, a set or ',
+        ),
         (
             lambda: check_contains('abc', must_contain=1),
             TypeError,
@@ -5530,8 +5539,181 @@ def test_error_of_a_check_that_cannot_run_is_ours(check, error, message):
         check()
 
 
-@pytest.mark.parametrize('tolerance', [-1, 0, np.nan, 'a', None])
+@pytest.mark.parametrize('tolerance', [-1, 0, np.nan, 'a', None, [], [1, 2]])
 def test_invalid_tolerance_is_not_blamed_on_the_rotation(tolerance):
     with pytest.raises((TypeError, ValueError), match='tolerance') as error:
         validate_rotation(np.eye(3), tolerance=tolerance)
     assert 'Rotation' not in str(error.value)
+
+
+@pytest.mark.parametrize('length', [np.array([4, 5]), np.array([], dtype=int)])
+@pytest.mark.parametrize('validate', [validate_arrayN, validate_array3])
+def test_array_option_of_a_fixed_shape_function(validate, length):
+    with pytest.raises(ValueError, match=r'length') as error:
+        validate([1, 2, 3], must_have_length=length)
+    assert 'ambiguous' not in str(error.value)
+
+
+@pytest.mark.parametrize('empty', [(), [], range(0), np.array([], dtype=int)])
+@pytest.mark.parametrize(
+    ('check', 'option'),
+    [
+        (lambda empty: check_length([1], empty), 'exact_length'),
+        (lambda empty: check_ndim([1], empty), 'ndim'),
+        (lambda empty: validate_array([1], must_have_length=empty), 'must_have_length'),
+        (lambda empty: validate_array([1], must_have_ndim=empty), 'must_have_ndim'),
+    ],
+)
+def test_option_that_allows_nothing_is_named(check, option, empty):
+    with pytest.raises(ValueError, match=f'^{option} must allow at least one value'):
+        check(empty)
+
+
+@pytest.mark.parametrize(
+    ('check', 'message'),
+    [
+        (lambda: check_length([1, 2], (1, 1)), 'equal to 1. Got length 2 instead.'),
+        (lambda: check_length([1], (2, 3, 2)), 'equal to 2 or 3. Got length 1 instead.'),
+        (lambda: check_ndim([1], (2, 2)), 'must have 2 dimensions. Got 1 instead.'),
+        (lambda: check_ndim([[1]], (1, 1)), 'must have 1 dimension. Got 2 instead.'),
+    ],
+)
+def test_allowed_value_is_listed_once(check, message):
+    with pytest.raises(ValueError, match=f'{re.escape(message)}$'):
+        check()
+
+
+@pytest.mark.parametrize(
+    'check',
+    [
+        lambda array: check_subdtype(array, 'bogus'),
+        lambda array: validate_array(array, must_have_dtype='bogus'),
+        lambda array: validate_array(array, must_have_length='a'),
+        lambda array: validate_array(array, must_have_ndim=3, must_have_shape=3),
+    ],
+)
+def test_error_about_an_option_does_not_keep_the_array(check):
+    array = np.zeros(3)
+    kept = weakref.ref(array)
+    gc.disable()
+    try:
+        with contextlib.suppress(TypeError, ValueError):
+            check(array)
+        del array
+        assert kept() is None
+    finally:
+        gc.enable()
+
+
+def test_protocol_that_has_no_runtime_check_is_still_a_type():
+    class Drawable(typing.Protocol):
+        """A protocol that isinstance refuses."""
+
+    with pytest.raises(TypeError, match='runtime_checkable'):
+        check_instance(1, Drawable)
+
+
+@pytest.mark.parametrize(
+    ('check', 'message'),
+    [
+        (
+            lambda: check_greater_than(np.ma.array([-1, 2, 3], mask=[0, 0, 1], dtype=object), 0),
+            'must all be greater than 0. Got -1 instead.',
+        ),
+        (
+            lambda: check_greater_than(np.ma.array([1, 2], mask=True, dtype=object), 0),
+            'must all be greater than 0. Got masked instead.',
+        ),
+        (
+            lambda: check_greater_than(np.array([np.nan, 5.0], dtype=object), 0),
+            'must all be greater than 0. Got nan instead.',
+        ),
+        (lambda: check_range([[4, 9], [1, 7]], [2, 8]), 'than or equal to 2. Got 1 instead.'),
+        (lambda: check_less_than([[4, 9], [1, 7]], 5), 'less than 5. Got 9 instead.'),
+    ],
+)
+def test_value_furthest_beyond_a_bound_is_shown(check, message):
+    with pytest.raises(ValueError, match=f'{re.escape(message)}$'):
+        check()
+
+
+def test_number_is_shown_for_an_array_subclass():
+    class Named(np.ndarray):
+        """An array with a repr of its own."""
+
+        def __repr__(self):
+            return 'Named'
+
+    with pytest.raises(ValueError, match=r'Got -1 instead\.$'):
+        check_nonnegative(np.array([1, -1]).view(Named))
+
+
+@pytest.mark.skipif(NUMPY_VERSION_INFO < (2, 0), reason='NumPy 1 allows 32 dimensions')
+@pytest.mark.parametrize('check', [check_finite, check_integer, check_sorted])
+def test_failure_in_an_array_of_many_dimensions(check):
+    array = np.full((1,) * 32 + (2,), [np.nan, 0.5])
+    with pytest.raises(ValueError, match='nan'):
+        check(array)
+
+
+def test_error_of_a_container_is_kept():
+    class Closed:
+        """A container that only has items."""
+
+        def __getitem__(self, index):
+            msg = 'index needs a unit'
+            raise TypeError(msg)
+
+    with pytest.raises(TypeError, match=r'^Input cannot be looked up in') as error:
+        check_contains(Closed(), must_contain='a')
+    assert str(error.value.__cause__) == 'index needs a unit'
+
+
+def test_error_of_a_range_is_kept():
+    class Closed:
+        """A range that cannot be read."""
+
+        def __array__(self, dtype=None, copy=None):
+            msg = 'my own failure'
+            raise TypeError(msg)
+
+    with pytest.raises(TypeError, match=r'^my own failure$'):
+        validate_array([1], must_be_in_range=Closed())
+
+
+def test_items_without_an_order_are_checked_against_a_dtype():
+    class Item:
+        """A number that cannot be compared."""
+
+        def __init__(self, value):
+            self.value = value
+
+        def __array__(self, dtype=None, copy=None):
+            return np.array(self.value, dtype=dtype)
+
+        def __float__(self):
+            return self.value
+
+    with pytest.raises(ValueError, match=r'equal to 255 to have dtype uint8\. Got 300\.0 instead'):
+        validate_array([Item(300.0), Item(1.0)], dtype_out='uint8')
+
+
+@pytest.mark.parametrize(
+    ('array', 'strict', 'message'),
+    [
+        ([1, 2, 3, 4, 9, 8, 10, 11, 12], False, 'in ascending order. Got 9 before 8.'),
+        ([1.0, 2, 3, 3, 9, 10, 11, 12], True, 'in strict ascending order. Got 3.0 before 3.0.'),
+        ([2, 1], False, 'in ascending order. Got:\n    array([2, 1])'),
+    ],
+)
+def test_items_out_of_order_are_shown(array, strict, message):
+    with pytest.raises(ValueError, match=f'{re.escape(message)}$'):
+        check_sorted(array, strict=strict)
+
+
+@pytest.mark.parametrize(
+    ('array', 'dtype'), [('abc', 'str'), (b'abc', 'bytes'), (1j, 'complex128')]
+)
+def test_dtype_is_shown_without_its_length(array, dtype):
+    with pytest.raises(TypeError, match=f'Got dtype {dtype} instead'):
+        check_real(array)

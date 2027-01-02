@@ -30,21 +30,17 @@ class _Options(NamedTuple):
     max_length: int | None = None
 
 
-# The number of dimensions that every version of NumPy allows.
-_ALWAYS_ALLOWED_DIMS = 32
-
-
 def _is_one_size(options: Iterable[object], lowest: int = 0, /) -> bool:
     """Return whether the only option given has plain sizes, which some array always meets."""
     given = [option for option in options if option is not None]
     if len(given) != 1:
         return False
     only = given[0]
+    if type(only) not in (int, tuple, list) or only in ((), []):
+        return False
     shapes = cast('list[object]', only) if type(only) is list else [only]
-    for shape in shapes or [None]:
+    for shape in shapes:
         sizes: tuple[object, ...] = shape if type(shape) is tuple else (shape,)
-        if len(sizes) > _ALWAYS_ALLOWED_DIMS:
-            return False
         for size in sizes:
             if type(size) is not int or size < lowest:
                 return False

@@ -9,6 +9,8 @@ from typing import overload
 
 import numpy as np
 
+from pyvista_validation._messages import _dtype_text
+
 if TYPE_CHECKING:
     import numpy.typing as npt
 
@@ -229,14 +231,14 @@ def _cast_to_numpy(
                 # A structured scalar is a view of the array it comes from
                 out = out.copy()
     except ValueError as e:
-        ragged = ' Its items have different lengths.' if 'inhomogeneous' in str(e) else ''
+        ragged = ' Its items have different shapes.' if 'inhomogeneous' in str(e) else ''
         msg = f'{name or "Input"} cannot be cast as {np.ndarray}.{ragged}'
         raise ValueError(msg) from e
     if _is_huge_int(arr) and out.dtype.kind == 'O':
         as_float = _float_array(cast('int', arr))
         out = out if as_float is None else as_float
     if must_be_real and out.dtype.kind not in 'iuf':
-        msg = f'{name or "Array"} must have real numbers. Got dtype {out.dtype} instead.'
+        msg = f'{name or "Array"} must have real numbers. Got dtype {_dtype_text(out.dtype)} instead.'
         raise TypeError(msg)
     if out.dtype.kind == 'O':
         raise _object_array_error(arr, name)

@@ -18,7 +18,7 @@ _SIZE_LETTERS = 'NMLKJIHG'
 
 def _one_of(values: Iterable[str], /) -> str:
     """Return values as a phrase such as ``a, b or c``."""
-    *first, last = [*values] or ['one of []']
+    *first, last = [*dict.fromkeys(values)] or ['one of []']
     return f'{", ".join(first)} or {last}' if first else last
 
 
@@ -27,6 +27,11 @@ def _value_text(value: object, /) -> str:
     if isinstance(value, np.str_):
         return repr(str(value))
     return str(value) if isinstance(value, (np.number, np.bool_, np.void)) else repr(value)
+
+
+def _dtype_text(dtype: np.dtype[np.generic[object]], /) -> str:
+    """Return the name of a dtype, with text of any length shown as ``str`` or ``bytes``."""
+    return {'U': 'str', 'S': 'bytes'}.get(dtype.kind) or str(dtype)
 
 
 def _bound_text(value: object, limit: object, /) -> str:
@@ -48,7 +53,7 @@ def _shape_text(shape: tuple[int, ...], /) -> str:
 
 def _count_text(numbers: tuple[int, ...], noun: str, /) -> str:
     """Return allowed counts of something, such as ``1 or 2 dimensions``."""
-    plural = '' if numbers == (1,) else 's'
+    plural = '' if set(numbers) == {1} else 's'
     return f'{_one_of(map(str, numbers))} {noun}{plural}'
 
 
@@ -62,7 +67,12 @@ def _first_failure(passed: npt.NDArray[np.bool_], /) -> int | None:
     return None if passed.item(index) else index
 
 
+def _item_at(array: npt.NDArray[np.generic[object]], index: int, /) -> object:
+    """Return the item of an array at a flat index."""
+    return cast('object', np.asarray(array)[np.unravel_index(index, array.shape)])
+
+
 def _got_first(array: npt.NDArray[np.generic[object]], passed: npt.NDArray[np.bool_], /) -> str:
     """Return the sentence that shows the first value of an array that did not pass a check."""
     index = _first_failure(passed)
-    return '' if index is None else f' Got {_value_text(np.asarray(array).flat[index])} instead.'
+    return '' if index is None else f' Got {_value_text(_item_at(array, index))} instead.'

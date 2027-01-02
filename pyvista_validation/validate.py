@@ -49,6 +49,7 @@ from pyvista_validation.check import _dims
 from pyvista_validation.check import _dtype_of
 from pyvista_validation.check import _issubdtype
 from pyvista_validation.check import _range_bounds
+from pyvista_validation.check import _shape_is_allowed
 from pyvista_validation.check import _size
 from pyvista_validation.check import _sizes
 from pyvista_validation.check import _validate_shape_value
@@ -905,7 +906,7 @@ def validate_array(
         # Options that are invalid, or that no array can meet, are not the fault of this one
         caller = sys._getframe().f_back
         error = _shape_option_error(
-            shape_is_fixed=caller is not None and caller.f_code.co_filename == __file__,
+            shape_is_fixed=caller is not None and caller.f_globals is globals(),
             must_have_ndim=must_have_ndim,
             must_have_shape=must_have_shape,
             reshape_to=reshape_to,
@@ -914,9 +915,13 @@ def validate_array(
             must_have_min_length=must_have_min_length,
             must_have_max_length=must_have_max_length,
         )
-        if error is not None:
+        if error is None:
+            raise
+        try:
             raise error from None
-        raise
+        finally:
+            # An error kept by its own frame keeps the array in memory
+            del error
 
     # Check data values. These checks are for numbers, which the cast states; NumPy raises for
     # anything else.
@@ -976,15 +981,19 @@ def validate_array(
         check_unique(arr_out, name=name)
 
     # Process output
-    invalid = _dtype_out_error(dtype_out) if _is_huge_int(arr) else None
-    if invalid is not None:
-        raise invalid
-    if _is_huge_int(arr) and (dtype_out is None or not _issubdtype(dtype_out, np.floating)):
-        # No integer array holds the value: only a list or tuple returns it unchanged
-        if not (dtype_out is None or dtype_out is int) or not (to_tuple or to_list):
-            raise _object_array_error(arr, name)
-        listed: object = np.full(arr_out.shape, arr, dtype=object).tolist()
-        return cast('_AnyArrayOut', _to_tuple(listed) if to_tuple else listed)
+    if _is_huge_int(arr):
+        invalid = _dtype_out_error(dtype_out)
+        if invalid is not None:
+            try:
+                raise invalid
+            finally:
+                del invalid
+        if dtype_out is None or not _issubdtype(dtype_out, np.floating):
+            # No integer array holds the value: only a list or tuple returns it unchanged
+            if not (dtype_out is None or dtype_out is int) or not (to_tuple or to_list):
+                raise _object_array_error(arr, name)
+            listed: object = np.full(arr_out.shape, arr, dtype=object).tolist()
+            return cast('_AnyArrayOut', _to_tuple(listed) if to_tuple else listed)
     integers = None
     # NumPy reads integers as floats beside a float or a negative number
     if isinstance(arr, (list, tuple)) and arr and arr_out.dtype.char == 'd':
@@ -1263,10 +1272,10 @@ def validate_rotation(
     norm_diff = np.linalg.norm(matrix @ matrix.T - np.eye(3), ord='fro')
     try:
         is_orthogonal = bool(norm_diff < tolerance)
-    except TypeError:
+    except (TypeError, ValueError):
         is_orthogonal = False
     if not is_orthogonal:
-        check_greater_than(tolerance, 0, name='tolerance')
+        check_greater_than(validate_number(tolerance, name='tolerance'), 0, name='tolerance')
         msg = f'{name} is not valid. Rotation must be orthogonal.'
         raise ValueError(msg)
 
@@ -2511,13 +2520,10 @@ def _dimensionality_error(array: npt.NDArray[np.generic[object]], name: str, /) 
 
 def _range_error(rng: VectorLikeFloat, /) -> TypeError | ValueError | None:
     """Return the error for a ``must_be_in_range`` that is not a range, or None if it is one."""
-    name = 'must_be_in_range'
     try:
-        _range_bounds(rng, name=name)
+        _range_bounds(rng, name='must_be_in_range')
     except (TypeError, ValueError) as error:
-        text = str(error)
-        msg = text if name in text else f'{name} is not a valid range. {text}'
-        return TypeError(msg) if isinstance(error, TypeError) else ValueError(msg)
+        return error
     return None
 
 
@@ -2540,7 +2546,6 @@ _SIZE_OPTIONS = (
     'must_have_min_length',
     'must_have_max_length',
 )
-_NO_SIZES: list[object] = [None, None, None, None]
 
 
 def _shape_option_error(
@@ -2549,7 +2554,7 @@ def _shape_option_error(
     """Return the error for shape options that are invalid or that no array can meet, or None."""
     if shape_is_fixed:
         sizes = [given.get(name) for name in _SIZE_OPTIONS]
-        if sizes == _NO_SIZES:
+        if all(size is None for size in sizes):
             return None
         shape = given['must_have_shape']
         is_any_length = shape is _ARRAY_N_SHAPES or shape == -1
@@ -2598,14 +2603,6 @@ def _as_dims(value: int | tuple[int, ...], /) -> tuple[int, ...]:
     return (value,) if isinstance(value, int) else value
 
 
-def _has_shape(array: npt.NDArray[np.generic[object]], shape: int | tuple[int, ...], /) -> bool:
-    """Return whether an array has a shape, with -1 standing for any size."""
-    dims = (shape,) if isinstance(shape, int) else shape
-    return array.ndim == len(dims) and all(
-        dim in (-1, size) for dim, size in zip(dims, array.shape, strict=True)
-    )
-
-
 def _reshape(
     array: npt.NDArray[_AnyScalar], shape: int | tuple[int, ...], name: str, /
 ) -> npt.NDArray[_AnyScalar]:
@@ -2615,7 +2612,7 @@ def _reshape(
     except ValueError as error:
         msg = f'{name} with shape {array.shape} cannot be reshaped to {_shape_text(_as_dims(shape))}.'
         raise ValueError(msg) from error
-    if type(out) is not np.ndarray and not _has_shape(out, shape):
+    if type(out) is not np.ndarray and not _shape_is_allowed(out.shape, _as_dims(shape)):
         msg = f'{name} of type {type(out)} cannot be reshaped to {_shape_text(_as_dims(shape))}.'
         raise ValueError(msg)
     return out
@@ -2634,7 +2631,7 @@ def _broadcast(
             given = f'of type {type(array)}'
         msg = f'{name} {given} cannot be broadcast to {_as_dims(shape)}.'
         raise ValueError(msg) from error
-    if subclass and not _has_shape(out, shape):
+    if subclass and not _shape_is_allowed(out.shape, _as_dims(shape)):
         msg = f'{name} of type {type(array)} cannot be broadcast to {_as_dims(shape)}.'
         raise ValueError(msg)
     return out
@@ -2718,7 +2715,10 @@ def _check_integer_fits(
         raise ValueError(msg)
     if isinstance(given, (list, tuple)):
         # The items of a sequence may have been rounded when it became an array
-        items = cast('list[float]', _tolist(_asarray_any(given, object).reshape(-1)))
+        items = [
+            item if isinstance(item, (int, float)) else cast('float', _asarray_any(item).item())
+            for item in cast('list[object]', _tolist(_asarray_any(given, object).reshape(-1)))
+        ]
         _check_within(min(items), max(items), limits, dtype, name)
         floats = cast('npt.NDArray[np.float64]', array)
         if np.ma.filled(floats != np.floor(floats), fill_value=False).any():
@@ -2739,8 +2739,7 @@ def _check_within(
         if low <= lowest - 1
         else f'less than or equal to {highest}'
     )
-    # An item of a sequence can be a 0-D array
-    got = _value_text(_asarray_any(low if low <= lowest - 1 else high)[()])
+    got = _value_text(low if low <= lowest - 1 else high)
     dtype_name = _dtype_of(dtype).name
     msg = f'{name} values must all be {limit} to have dtype {dtype_name}. Got {got} instead.'
     raise ValueError(msg)

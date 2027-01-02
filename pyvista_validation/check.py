@@ -39,8 +39,10 @@ from pyvista_validation._conflicts import _is_one_size
 from pyvista_validation._conflicts import _Options
 from pyvista_validation._messages import _bound_text
 from pyvista_validation._messages import _count_text
+from pyvista_validation._messages import _dtype_text
 from pyvista_validation._messages import _first_failure
 from pyvista_validation._messages import _got_first
+from pyvista_validation._messages import _item_at
 from pyvista_validation._messages import _one_of
 from pyvista_validation._messages import _shape_text
 from pyvista_validation._messages import _value_text
@@ -148,7 +150,7 @@ def check_subdtype(
     Raises
     ------
     TypeError
-        If ``input_obj`` is not a subtype of ``base_dtype``, or if either is ``None``.
+        If ``input_obj`` is not a subtype of ``base_dtype``, or if either is not a dtype.
 
     See Also
     --------
@@ -190,8 +192,9 @@ def check_subdtype(
             return input_obj
     except TypeError:
         pass
-    invalid = _base_dtype_error(base_dtype, 'base_dtype')
-    raise _subdtype_error(input_dtype, base_dtype, name) if invalid is None else invalid
+    raise _base_dtype_error(base_dtype, 'base_dtype') or _subdtype_error(
+        input_dtype, base_dtype, name
+    )
 
 
 def _base_dtype_error(
@@ -221,8 +224,9 @@ def _subdtype_error(
 ) -> TypeError:
     """Return the error for a dtype that is a subtype of none of the base dtypes."""
     allowed = _one_of(map(str, base_dtype))
+    got = _dtype_text(input_dtype)
     return TypeError(
-        f'{name} must have a dtype that is a subtype of {allowed}. Got dtype {input_dtype} instead.'
+        f'{name} must have a dtype that is a subtype of {allowed}. Got dtype {got} instead.'
     )
 
 
@@ -289,7 +293,7 @@ def check_real(array: _AnyArrayT, /, *, name: str = 'Array') -> _AnyArrayT:
     array_ = array if isinstance(array, np.ndarray) else _cast_to_numpy(array, name=name)
     if array_.dtype.kind in 'iuf':
         return array
-    msg = f'{name} must have real numbers. Got dtype {array_.dtype} instead.'
+    msg = f'{name} must have real numbers. Got dtype {_dtype_text(array_.dtype)} instead.'
     raise TypeError(msg)
 
 
@@ -336,6 +340,9 @@ def check_sorted(
     ------
     ValueError
         If the array is not sorted in ascending order.
+
+    TypeError
+        If the array does not have values that can be ordered.
 
     See Also
     --------
@@ -393,15 +400,16 @@ def check_sorted(
         msg_body = f'with {array_.size} elements'
         order = 'ascending' if ascending else 'descending'
         strict_ = 'strict ' if strict else ''
-        index = _first_failure(np.asanyarray(in_order)) if array_.dtype.kind == 'f' else None
-        pair = () if index is None else (first_item.flat[index], second_item.flat[index])
+        index = _first_failure(np.asanyarray(in_order))
+        pair = () if index is None else (_item_at(first_item, index), _item_at(second_item, index))
         # NaN equals nothing
-        has_nan = any(value != value for value in pair)  # noqa: PLR0124
+        has_nan = array_.dtype.kind == 'f' and any(value != value for value in pair)  # noqa: PLR0124
         msg_body = 'must not contain NaN to' if has_nan else f'{msg_body} must'
-        msg = (
-            f'{name} {msg_body} be sorted in {strict_}{order} order. '
-            f'Got:\n    {reprlib.repr(array_)}'
-        )
+        shown = reprlib.repr(array_)
+        got = f':\n    {shown}'
+        if pair and '...' in shown:
+            got = f' {_value_text(pair[0])} before {_value_text(pair[1])}.'
+        msg = f'{name} {msg_body} be sorted in {strict_}{order} order. Got{got}'
         raise ValueError(msg)
     return array
 
@@ -440,6 +448,9 @@ def check_unique(
     ------
     ValueError
         If any value occurs more than once in the array.
+
+    TypeError
+        If the array does not have values that can be ordered.
 
     See Also
     --------
@@ -509,6 +520,9 @@ def check_finite(array: _ArrayT, /, *, name: str = 'Array') -> _ArrayT:
     ValueError
         If the array has any ``Inf`` or ``NaN`` values.
 
+    TypeError
+        If the array does not have numbers.
+
     See Also
     --------
     check_real
@@ -566,7 +580,8 @@ def check_integer(
         If any element's value differs from its floor.
 
     TypeError
-        If ``strict=True`` and the array's ``dtype`` is not integral.
+        If the array does not have real numbers, or if ``strict=True`` and its ``dtype``
+        is not integral.
 
     See Also
     --------
@@ -621,6 +636,9 @@ def check_nonnegative(array: _ArrayT, /, *, name: str = 'Array') -> _ArrayT:
     ValueError
         If the array has any negative values.
 
+    TypeError
+        If the array does not have real numbers.
+
     See Also
     --------
     check_greater_than
@@ -665,10 +683,10 @@ def _nearest_float(number: int, /) -> float:
         return math.inf if number > 0 else -math.inf
 
 
-def _all_within_bound(
+def _outermost_failure(
     array: _ArrayLikeOrScalar, value: float | _Scalar, upper: bool, strict: bool, name: str, /
-) -> bool:
-    """Return whether every array element is on the allowed side of a real scalar bound."""
+) -> object:
+    """Return the value furthest beyond a real scalar bound, or None if all are within it."""
     array_: _Reals = array if isinstance(array, np.ndarray) else _cast_to_numpy(array, name=name)
     compare = _COMPARISONS[upper, strict]
     bound: float
@@ -684,7 +702,7 @@ def _all_within_bound(
     # NumPy compares exactly with a bound that float64 holds along with every integer below it
     if valid_value is None or (abs(bound) >= _FLOAT64_EXACT and valid_value.dtype.char != 'g'):
         if _is_huge_int(array):
-            return bool(compare(cast('int', array), bound))
+            return None if compare(cast('int', array), bound) else array
         if abs(bound) < math.inf:
             within = _compare_exactly(array_, bound, upper=upper, strict=strict)
     if within is None:
@@ -694,15 +712,14 @@ def _all_within_bound(
             within = compare(array_, valid_value)
         except TypeError as error:
             raise _unsupported_error(array_, 'real numbers', name, error) from error
-    return bool(np.all(within))
-
-
-def _outermost(array: _ArrayLikeOrScalar, /, *, upper: bool) -> object:
-    """Return the largest or the smallest value of an array or scalar, or NaN if it holds one."""
+    if np.all(within):
+        return None
     if _is_huge_int(array):
         return array
-    array_ = array if isinstance(array, np.ndarray) else _cast_to_numpy(array)
-    return np.max(array_) if upper else np.min(array_)
+    failed = np.asarray(array_)[~np.ma.filled(within, fill_value=True).reshape(array_.shape)]
+    if not failed.size:
+        return np.ma.masked
+    return cast('object', np.max(failed) if upper else np.min(failed))
 
 
 def _compare_exactly(
@@ -835,6 +852,9 @@ def check_greater_than(
         If not all array elements are greater than (or equal to if
         ``strict=False``) the specified value.
 
+    TypeError
+        If the array does not have real numbers.
+
     See Also
     --------
     check_less_than
@@ -850,9 +870,10 @@ def check_greater_than(
     [1, 2, 3]
 
     """
-    if not _all_within_bound(array, value, False, strict, name):
+    failure = _outermost_failure(array, value, False, strict, name)
+    if failure is not None:
         qualifier = '' if strict else ' or equal to'
-        got = _bound_text(_outermost(array, upper=False), value)
+        got = _bound_text(failure, value)
         msg = f'{name} values must all be greater than{qualifier} {value}. Got {got} instead.'
         raise ValueError(msg)
     return array
@@ -896,6 +917,9 @@ def check_less_than(
         If not all array elements are less than (or equal to if
         ``strict=False``) the specified value.
 
+    TypeError
+        If the array does not have real numbers.
+
     See Also
     --------
     check_greater_than
@@ -911,9 +935,10 @@ def check_less_than(
     [-1, -2, -3]
 
     """
-    if not _all_within_bound(array, value, True, strict, name):
+    failure = _outermost_failure(array, value, True, strict, name)
+    if failure is not None:
         qualifier = '' if strict else ' or equal to'
-        got = _bound_text(_outermost(array, upper=True), value)
+        got = _bound_text(failure, value)
         msg = f'{name} values must all be less than{qualifier} {value}. Got {got} instead.'
         raise ValueError(msg)
     return array
@@ -964,6 +989,9 @@ def check_range(
     ------
     ValueError
         If any array value is outside the specified range.
+
+    TypeError
+        If the array does not have real numbers.
 
     See Also
     --------
@@ -1418,6 +1446,8 @@ def check_instance(
     try:
         is_instance = isinstance(obj, classinfo)
     except TypeError as error:
+        if isinstance(classinfo, type):
+            raise
         msg = (
             f'The required type must be a type or a tuple of types. '
             f'Got {reprlib.repr(classinfo)} instead.'
@@ -1591,7 +1621,8 @@ def check_contains(
     ValueError
         If the item is not in the container.
     TypeError
-        If the container is an iterator, which checking would consume.
+        If the container does not support ``in`` or is an iterator, which checking would
+        consume, or if the item cannot be looked up in it.
 
     See Also
     --------
@@ -1618,8 +1649,10 @@ def check_contains(
             return must_contain
     except (TypeError, ValueError) as error:
         given: object = container
-        if not isinstance(given, (Container, Iterable)):
-            msg = f'Container must be a container. Got {type(given)} instead.'
+        if not isinstance(given, (Container, Iterable)) and not hasattr(given, '__getitem__'):
+            msg = (
+                f'Container must be a list, a set or another container. Got {type(given)} instead.'
+            )
             raise TypeError(msg) from None
         shown = reprlib.repr(container)
         msg = f'{name} cannot be looked up in {shown}. Got {reprlib.repr(must_contain)} instead.'
@@ -1894,11 +1927,10 @@ def _dtype_of(
 def _unsupported_error(
     array: npt.NDArray[np.generic[object]], required: str, name: str, error: TypeError, /
 ) -> TypeError:
-    """Return an error that names the dtype a check cannot use, or the given one for real numbers."""
+    """Return an error that names the dtype a check cannot use, or raise the one from a subclass."""
     if array.dtype.kind in 'biuf':
-        # The error comes from an array subclass
-        return error
-    return TypeError(f'{name} must have {required}. Got dtype {array.dtype} instead.')
+        raise error
+    return TypeError(f'{name} must have {required}. Got dtype {_dtype_text(array.dtype)} instead.')
 
 
 def _issubdtype(dtype: _DTypeLike, base: _DTypeLike, /) -> bool:
