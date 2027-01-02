@@ -35,6 +35,9 @@ from pyvista_validation._cast_array import _is_huge_int
 from pyvista_validation._cast_array import _object_array_error
 from pyvista_validation._cast_array import _to_tuple
 from pyvista_validation._cast_array import _tolist
+from pyvista_validation._conflicts import _can_broadcast
+from pyvista_validation._conflicts import _conflict_message
+from pyvista_validation._conflicts import _Options
 from pyvista_validation._messages import _got_first
 from pyvista_validation._messages import _one_of
 from pyvista_validation._messages import _shape_text
@@ -43,8 +46,7 @@ from pyvista_validation.check import _FLOAT64_EXACT
 from pyvista_validation.check import _dims
 from pyvista_validation.check import _dtype_of
 from pyvista_validation.check import _issubdtype
-from pyvista_validation.check import _length_conflict
-from pyvista_validation.check import _negative_message
+from pyvista_validation.check import _range_array
 from pyvista_validation.check import _range_bounds
 from pyvista_validation.check import _size
 from pyvista_validation.check import _sizes
@@ -70,6 +72,7 @@ else:
     from typing_extensions import TypeVar
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from collections.abc import Sequence
     from typing import Any
     from typing import Never
@@ -889,16 +892,18 @@ def validate_array(
                 name=name,
             )
     except ValueError:
-        # Options that no array can meet together are not the fault of this one
-        conflict = _shape_conflict(
-            must_have_ndim,
-            must_have_shape,
-            reshape_to,
-            broadcast_to,
-            (must_have_length, must_have_min_length, must_have_max_length),
+        # Options that are invalid, or that no array can meet, are not the fault of this one
+        error = _shape_option_error(
+            must_have_ndim=must_have_ndim,
+            must_have_shape=must_have_shape,
+            reshape_to=reshape_to,
+            broadcast_to=broadcast_to,
+            must_have_length=must_have_length,
+            must_have_min_length=must_have_min_length,
+            must_have_max_length=must_have_max_length,
         )
-        if conflict is not None:
-            raise ValueError(conflict) from None
+        if error is not None:
+            raise error from None
         raise
 
     # Check data values. These checks are for numbers, which the cast states; NumPy raises for
@@ -932,10 +937,10 @@ def validate_array(
                 strict_upper=strict_upper_bound,
                 name=name,
             )
-        except ValueError:
-            invalid = _range_message(must_be_in_range)
+        except (TypeError, ValueError):
+            invalid = _range_error(must_be_in_range)
             if invalid is not None:
-                raise ValueError(invalid) from None
+                raise invalid from None
             raise
     if must_be_sorted is not None and must_be_sorted is not False:  # type: ignore[redundant-expr]
         if isinstance(must_be_sorted, Mapping):
@@ -2425,6 +2430,7 @@ def validate_dimensionality(
     kwargs.setdefault('name', 'Dimensionality')
     kwargs.setdefault('to_list', True)
     kwargs.setdefault('must_be_finite', True)
+    default_range = 'must_be_in_range' not in kwargs
     kwargs.setdefault('must_be_in_range', [0, 3])
     kwargs.setdefault('dtype_out', int)
     fixed = cast('dict[str, object]', kwargs)
@@ -2436,7 +2442,7 @@ def validate_dimensionality(
             aliases = cast('list[str]', as_array.ravel().tolist())
             numbers = [_DIMENSIONALITY_ALIASES[alias] for alias in aliases]
         except KeyError:
-            raise _dimensionality_error(dimensionality, kwargs['name']) from None
+            raise _dimensionality_error(as_array, kwargs['name']) from None
         as_array = np.empty(as_array.shape, np.int64)
         as_array.flat = numbers
     if reshape:
@@ -2450,167 +2456,82 @@ def validate_dimensionality(
         out = validate_array(cast('npt.NDArray[_Scalar]', value), **kwargs)
     except ValueError:
         # A number that is no dimensionality fails for that reason only
-        if as_array.shape in ((), (1,)) and not any(as_array == number for number in range(4)):
-            raise _dimensionality_error(dimensionality, kwargs['name']) from None
+        if (
+            default_range
+            and as_array.shape in ((), (1,))
+            and as_array.item() not in _DIMENSIONALITY_ALIASES.values()
+        ):
+            raise _dimensionality_error(as_array, kwargs['name']) from None
         raise
     return cast('_DimensionalityOut', out)
 
 
-def _dimensionality_error(value: object, name: str, /) -> ValueError:
-    """Return the error for a value that is not a dimensionality."""
-    allowed = _one_of(map(repr, [0, 1, 2, 3, *_DIMENSIONALITY_ALIASES]))
-    return ValueError(f'{name} must be {allowed}. Got {_value_text(value)} instead.')
+def _dimensionality_error(array: npt.NDArray[np.generic[object]], name: str, /) -> ValueError:
+    """Return the error for an array that holds something other than a dimensionality."""
+    allowed = _one_of(map(repr, [*_DIMENSIONALITY_ALIASES.values(), *_DIMENSIONALITY_ALIASES]))
+    given: object = array.item() if array.size == 1 else array.tolist()
+    return ValueError(f'{name} must be {allowed}. Got {given!r} instead.')
 
 
-def _range_message(rng: VectorLikeFloat, /) -> str | None:
-    """Return the message for a ``must_be_in_range`` that is not a range, or None if it is one."""
+def _range_error(rng: VectorLikeFloat, /) -> TypeError | ValueError | None:
+    """Return the error for a ``must_be_in_range`` that is not a range, or None if it is one."""
+    name = 'must_be_in_range'
     try:
-        _range_bounds(rng, name='must_be_in_range')
-    except ValueError as error:
-        return str(error)
+        check_real(_range_array(rng), name=name)
+        _range_bounds(rng, name=name)
+    except (TypeError, ValueError) as error:
+        text = str(error)
+        msg = text if text.startswith(name) else f'{name} is not a valid range. {text}'
+        return TypeError(msg) if isinstance(error, TypeError) else ValueError(msg)
     return None
 
 
-def _shape_conflict(
-    ndim: object,
-    shape: object,
-    reshape_to: object,
-    broadcast_to: object,
-    lengths: tuple[object, object, object],
-    /,
-) -> str | None:
-    """Return the message for shape options no array can meet together, or None if one can."""
+# The option of ``validate_array`` that each field of ``_Options`` holds.
+_OPTION_NAMES = {
+    'ndim': 'must_have_ndim',
+    'shape': 'must_have_shape',
+    'reshape_to': 'reshape_to',
+    'broadcast_to': 'broadcast_to',
+    'length': 'must_have_length',
+    'min_length': 'must_have_min_length',
+    'max_length': 'must_have_max_length',
+}
+
+
+def _shape_option_error(**given: object) -> TypeError | ValueError | None:
+    """Return the error for shape options that are invalid or that no array can meet, or None."""
+    values = {field: given.get(name) for field, name in _OPTION_NAMES.items()}
+    shapes = values['shape'] if isinstance(values['shape'], list) else [values['shape']]
+
+    def parse(
+        field: str, convert: Callable[[object, str], int | tuple[int, ...]]
+    ) -> tuple[int, ...] | None:
+        """Return an option as a tuple of integers, or None if it is not given."""
+        value = values[field]
+        return None if value is None else _as_dims(convert(value, _OPTION_NAMES[field]))
+
     try:
-        ndims = None if ndim is None else _as_dims(_sizes(ndim, 'must_have_ndim'))
-        given = shape if isinstance(shape, list) else [shape]
-        shapes = None
-        if shape is not None:
-            shapes = [_validate_shape_value(cast('_ShapeLike', item)) for item in given]
-        reshaped = None if reshape_to is None else _as_dims(_dims(reshape_to, 'reshape_to'))
-        final = None if broadcast_to is None else _as_dims(_dims(broadcast_to, 'broadcast_to'))
-        exact = None if lengths[0] is None else _sizes(lengths[0], 'must_have_length')
-        low = None if lengths[1] is None else _size(lengths[1], 'must_have_min_length')
-        high = None if lengths[2] is None else _size(lengths[2], 'must_have_max_length')
-    except (TypeError, ValueError):
-        # An option that is invalid by itself is reported as such
-        return None
-
-    length_names = ('must_have_length', 'must_have_min_length', 'must_have_max_length')
-    message = (
-        _negative_message('must_have_ndim', ndims or ())
-        or _length_conflict(exact, low, high, length_names)
-        or _wildcard_message(reshaped or ())
-        or _negative_message('broadcast_to values', (min(final or (), default=0),))
-    )
-    if message:
-        return message
-
-    source, possible = _possible_shapes(ndims, shapes)
-    if not possible and possible is not None:
-        why = ''
-        if shapes is not None and len(shapes) == 1:
-            plural = '' if len(shapes[0]) == 1 else 's'
-            why = f' Shape {_shape_text(shapes[0])} has {len(shapes[0])} dimension{plural}.'
-        return f'must_have_ndim={_plain(ndims)} and {source} cannot both be met.{why}'
-    if reshaped is not None:
-        option = f'reshape_to={reshaped}'
-        if possible is None:
-            source, possible = option, [reshaped]
-        else:
-            results = [_reshaped(item, reshaped) for item in possible]
-            possible = [item for item in results if item is not None]
-            if not possible:
-                return f'{source} and {option} cannot both be met.'
-    if final is not None:
-        option = f'broadcast_to={final}'
-        if ndims is not None and possible is None and min(ndims, default=0) > len(final):
-            return f'must_have_ndim={_plain(ndims)} and {option} cannot both be met.'
-        if possible is not None and not any(_broadcasts(item, final) for item in possible):
-            return f'{source} and {option} cannot both be met.'
-        source, possible = option, [final]
-    if possible is None:
-        return None
-    return _impossible_length(source, possible, (exact, low, high))
-
-
-def _possible_shapes(
-    ndims: tuple[int, ...] | None, shapes: list[tuple[int, ...]] | None, /
-) -> tuple[str, list[tuple[int, ...]] | None]:
-    """Return the option that limits the shape of an input, and the shapes allowed if known."""
-    if shapes is not None:
-        allowed = shapes if ndims is None else [item for item in shapes if len(item) in ndims]
-        texts = [_shape_text(item) for item in shapes]
-        text = texts[0] if len(texts) == 1 else f'[{", ".join(texts)}]'
-        return f'must_have_shape={text}', allowed
-    if ndims is not None and set(ndims) == {0}:
-        return 'must_have_ndim=0', [()]
-    return '', None
-
-
-def _impossible_length(
-    source: str,
-    shapes: list[tuple[int, ...]],
-    lengths: tuple[int | tuple[int, ...] | None, int | None, int | None],
-    /,
-) -> str | None:
-    """Return the message for a length option that no shape of a result meets, or None."""
-    sizes = {item[0] if item else 1 for item in shapes}
-    if -1 in sizes:
-        return None
-    exact, low, high = lengths
-    allowed = None if exact is None else _as_dims(exact)
-    option = None
-    if allowed is not None and sizes.isdisjoint(allowed):
-        option = f'must_have_length={_plain(allowed)}'
-    elif low is not None and max(sizes) < low:
-        option = f'must_have_min_length={low}'
-    elif high is not None and min(sizes) > high:
-        option = f'must_have_max_length={high}'
-    if option is None:
-        return None
-    why = ''
-    if not any(shapes):
-        why = ' A scalar counts as length 1.'
-    elif len(sizes) == 1:
-        why = f' The length is always {min(sizes)}.'
-    return f'{source} and {option} cannot both be met.{why}'
+        low, high = parse('min_length', _size), parse('max_length', _size)
+        options = _Options(
+            ndim=parse('ndim', _sizes),
+            shape=None
+            if values['shape'] is None
+            else tuple(_validate_shape_value(cast('_ShapeLike', item)) for item in shapes),
+            reshape_to=parse('reshape_to', _dims),
+            broadcast_to=parse('broadcast_to', _dims),
+            length=parse('length', _sizes),
+            min_length=None if low is None else low[0],
+            max_length=None if high is None else high[0],
+        )
+    except (TypeError, ValueError) as error:
+        return error
+    message = _conflict_message(options, _OPTION_NAMES)
+    return None if message is None else ValueError(message)
 
 
 def _as_dims(value: int | tuple[int, ...], /) -> tuple[int, ...]:
     """Return one or more integers as a tuple."""
     return (value,) if isinstance(value, int) else value
-
-
-def _plain(values: tuple[int, ...] | None, /) -> str:
-    """Return the values of an option as text, with a single one shown by itself."""
-    return str(values[0]) if values and len(values) == 1 else str(values)
-
-
-def _wildcard_message(shape: tuple[int, ...], /) -> str | None:
-    """Return the message for a new shape that leaves more than one size open, or None."""
-    if shape.count(-1) < 2:
-        return None
-    return f'reshape_to can have only one -1. Got {shape} instead.'
-
-
-def _reshaped(shape: tuple[int, ...], new: tuple[int, ...], /) -> tuple[int, ...] | None:
-    """Return the shape that an allowed shape becomes, or None if it cannot be reshaped."""
-    known = math.prod(size for size in new if size != -1)
-    size = math.prod(size for size in shape if size != -1)
-    if -1 in new:
-        if not known or (-1 not in shape and size % known):
-            return None
-        return new if -1 in shape else tuple(size // known if dim == -1 else dim for dim in new)
-    if -1 in shape:
-        return new if (known % size == 0 if size else not known) else None
-    return new if size == known else None
-
-
-def _broadcasts(shape: tuple[int, ...], new: tuple[int, ...], /) -> bool:
-    """Return whether an allowed shape can be broadcast to a new one."""
-    return len(shape) <= len(new) and all(
-        old in (-1, 1, size) for old, size in zip(reversed(shape), reversed(new), strict=False)
-    )
 
 
 def _has_shape(array: npt.NDArray[np.generic[object]], shape: int | tuple[int, ...], /) -> bool:
@@ -2645,7 +2566,7 @@ def _broadcast(
         out = np.broadcast_to(array, shape, subok=subclass)
     except ValueError as error:
         given = f'with shape {array.shape}'
-        if subclass and _broadcasts(array.shape, _as_dims(shape)):
+        if subclass and _can_broadcast(array.shape, _as_dims(shape)):
             given = f'of type {type(array)}'
         msg = f'{name} {given} cannot be broadcast to {_as_dims(shape)}.'
         raise ValueError(msg) from error

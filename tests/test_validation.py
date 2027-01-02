@@ -58,6 +58,7 @@ from pyvista_validation import validate_transform4x4
 from pyvista_validation._cast_array import _cast_to_list
 from pyvista_validation._cast_array import _cast_to_numpy
 from pyvista_validation._cast_array import _cast_to_tuple
+from pyvista_validation._messages import _bound_text
 from pyvista_validation._messages import _one_of
 from pyvista_validation._messages import _shape_text
 from pyvista_validation.check import _MIN_SIZE_TO_TEST_ORDER
@@ -69,7 +70,7 @@ from pyvista_validation.check import _validate_shape_value
 from pyvista_validation.validate import _SAME_VALUE
 from pyvista_validation.validate import _array_from_vtkmatrix
 from pyvista_validation.validate import _set_default_kwarg_mandatory
-from pyvista_validation.validate import _shape_conflict
+from pyvista_validation.validate import _shape_option_error
 
 try:
     from vtkmodules.vtkCommonMath import vtkMatrix3x3
@@ -4863,7 +4864,6 @@ def test_one_of_joins_values_as_a_phrase():
     assert _one_of(['a', 'b']) == 'a or b'
     assert _one_of(['a', 'b', 'c']) == 'a, b or c'
     assert _one_of([]) == 'one of []'
-    assert _one_of(map(str, range(9))) == 'one of [0, 1, 2, 3, 4, 5, 6, 7, 8]'
 
 
 def test_shape_text_names_each_size_that_can_vary():
@@ -5051,33 +5051,154 @@ def test_options_that_conflict_are_named(array, options, message):
         validate_array(array, **options)
 
 
-def test_an_invalid_option_is_reported_before_a_conflict():
-    with pytest.raises(TypeError, match='must_have_length must be an integer'):
-        validate_array([1, 2], must_have_shape=2, must_have_length='a')
-    with pytest.raises(ValueError, match=re.escape('must have 2 dimensions. Got 1')):
-        validate_array([1, 2], must_have_ndim=2, must_have_length='a')
+@pytest.mark.parametrize(
+    ('options', 'error', 'message'),
+    [
+        ({'must_have_length': 'a'}, TypeError, 'must_have_length must be an integer'),
+        ({'must_have_max_length': 1.5}, TypeError, 'must_have_max_length must be an integer'),
+        ({'must_have_shape': 1.5}, TypeError, 'Shape must be an instance of'),
+        ({'must_have_shape': (1.5,)}, TypeError, 'All items of Shape must be an instance of'),
+        ({'reshape_to': (2, -2)}, ValueError, 'reshape_to values must all be greater than'),
+    ],
+)
+def test_an_invalid_option_is_reported_before_any_other_failure(options, error, message):
+    with pytest.raises(error, match=message):
+        validate_array([1, 2], must_have_ndim=3, **options)
+    with pytest.raises(error, match=message):
+        validate_array([1, 2], must_have_ndim=3, broadcast_to=1, **options)
 
 
 def test_options_that_some_array_can_meet_are_no_conflict():
-    names = ('must_have_ndim', 'must_have_shape', 'reshape_to', 'broadcast_to', 'must_have_length')
-    choices = (
-        (None, 0, 1, (1, 2)),
-        (None, (), 2, (-1, 3), [(), -1, (1, -1)]),
-        (None, -1, (2, 3), (3, -1), 0),
-        (None, 3, (2, 3)),
-        (None, 1, 3, (1, 2)),
-    )
+    choices = {
+        'must_have_ndim': (None, 0, 1, (1, 2)),
+        'must_have_shape': (None, (), 2, (-1, 3), [(), -1, (1, -1)]),
+        'reshape_to': (None, -1, (2, 3), (3, -1), 0),
+        'broadcast_to': (None, 3, (2, 3)),
+        'must_have_length': (None, 1, 3, (1, 2)),
+    }
     shapes = [shape for n in range(3) for shape in itertools.product((0, 1, 2, 3, 6), repeat=n)]
-    conflicts = 0
-    for values in itertools.product(*choices):
-        conflict = _shape_conflict(*values[:4], (values[4], None, None))
-        if conflict is None:
+    conflicts = set()
+    for values in itertools.product(*choices.values()):
+        options = dict(zip(choices, values, strict=True))
+        error = _shape_option_error(**options)
+        if error is None:
             continue
-        conflicts += 1
-        options = {
-            name: value for name, value in zip(names, values, strict=True) if value is not None
-        }
+        message = str(error)
+        # The options that the message names conflict by themselves, without the others
+        named = tuple(
+            (name, str(value)) for name, value in options.items() if f'{name}=' in message
+        )
+        assert len(named) >= 2
+        fewest = {name: options[name] for name, _ in named}
+        assert str(_shape_option_error(**fewest)) == message
+        if named in conflicts:
+            continue
+        conflicts.add(named)
         for shape in shapes:
-            with pytest.raises(ValueError, match=re.escape(conflict)):
-                validate_array(np.zeros(shape), **options)
-    assert conflicts > 100
+            with pytest.raises(ValueError, match=re.escape(message)):
+                validate_array(np.zeros(shape), **fewest)
+    assert len(conflicts) > 30
+
+
+@pytest.mark.parametrize(
+    ('options', 'message'),
+    [
+        (
+            {'must_have_shape': (2, 3), 'reshape_to': -1, 'must_have_length': 2},
+            (
+                'must_have_shape=(2, 3), reshape_to=(-1,) and must_have_length=2 cannot all '
+                'be met. The length is always 6.'
+            ),
+        ),
+        (
+            {'must_have_shape': (2, 3), 'reshape_to': 6, 'must_have_length': 2},
+            'reshape_to=(6,) and must_have_length=2 cannot both be met. The length is always 6.',
+        ),
+        (
+            {'must_have_length': (1, 5), 'must_have_min_length': 2, 'must_have_max_length': 4},
+            (
+                'must_have_length=(1, 5), must_have_min_length=2 and must_have_max_length=4 '
+                'cannot all be met.'
+            ),
+        ),
+        (
+            {'must_have_shape': []},
+            'must_have_shape must allow at least one value. Got [] instead.',
+        ),
+        ({'must_have_ndim': []}, 'must_have_ndim must allow at least one value. Got [] instead.'),
+        ({'must_have_length': []}, 'must_have_length must allow at least one value.'),
+        ({'reshape_to': (0, -1)}, 'reshape_to cannot have 0 and -1. Got (0, -1) instead.'),
+    ],
+)
+def test_conflict_names_the_fewest_options(options, message):
+    with pytest.raises(ValueError, match=f'^{re.escape(message)}'):
+        validate_array([[1, 2, 3], [4, 5, 6]], **options)
+
+
+def test_conflict_with_what_a_function_fixes_names_every_option():
+    message = (
+        'must_have_shape=[(3,), (1, 3), (3, 1)], reshape_to=(-1,) and must_have_length=1 '
+        'cannot all be met. The length is always 3.'
+    )
+    with pytest.raises(ValueError, match=re.escape(message)):
+        validate_array3([[1, 2, 3]], must_have_length=1)
+
+
+def test_more_dimensions_than_numpy_allows_is_no_conflict():
+    with pytest.raises(ValueError, match=f'must have {2**70} dimensions. Got 1 instead'):
+        validate_array([1], must_have_ndim=2**70)
+
+
+@pytest.mark.filterwarnings('ignore:the matrix subclass:PendingDeprecationWarning')
+def test_message_shows_the_value_of_a_matrix():
+    with pytest.raises(ValueError, match=re.escape('finite values. Got nan instead')):
+        check_finite(np.matrix([[1.0, np.nan]]))
+    with pytest.raises(ValueError, match=re.escape('integer-like values. Got 1.5 instead')):
+        check_integer(np.matrix([[1, 1.5]]))
+    with pytest.raises(ValueError, match=re.escape('to have dtype int64. Got 1.5 instead')):
+        validate_array(np.matrix([[1, 1.5]]), dtype_out=int)
+
+
+def test_masked_array_is_no_shape():
+    masked = np.ma.masked_array([3, 7], mask=[False, True])
+    for option in ('must_have_shape', 'reshape_to', 'broadcast_to'):
+        with pytest.raises(TypeError, match=f'{option} must be an integer or a sequence'):
+            validate_array([3, 7, 1], **{option: masked})
+    with pytest.raises(TypeError, match='Shape must be an instance of'):
+        check_shape([1, 2, 3], masked)
+    with pytest.raises(TypeError, match='ndim must be an integer or a sequence of integers'):
+        check_ndim([1], np.ma.masked_array(1, mask=True))
+    assert validate_array([1, 2], reshape_to=np.ma.masked_array([2, 1])).shape == (2, 1)
+
+
+def test_bound_text_stands_in_the_same_order_to_the_limit():
+    assert _bound_text(np.float32(0.1), 0.1) == '0.10000000149011612'
+    assert _bound_text(np.float32(0.7), 0.7) == '0.699999988079071'
+    assert _bound_text(np.float32(0.9), 0.1) == '0.9'
+    assert _bound_text(np.float64(0.1), 0.05) == '0.1'
+    assert _bound_text(2**70, 1) == str(2**70)
+
+
+def test_dimensionality_message_lists_the_values_only_for_the_default_range():
+    with pytest.raises(ValueError, match=re.escape("'2D' or '3D'. Got 7 instead")):
+        validate_dimensionality(np.array(7))
+    assert validate_dimensionality(50, must_be_in_range=[0, 100]) == 50
+    with pytest.raises(ValueError, match='must_have_length=3 cannot both be met'):
+        validate_dimensionality(50, must_be_in_range=[0, 100], must_have_length=3)
+    with pytest.raises(ValueError, match='must_be_in_range with 2 elements must be sorted'):
+        validate_dimensionality(5, must_be_in_range=[3, 0])
+    with pytest.raises(ValueError, match=re.escape('less than or equal to 1. Got 2 instead')):
+        validate_dimensionality(2, must_be_in_range=[0, 1])
+
+
+@pytest.mark.parametrize(
+    ('rng', 'error', 'message'),
+    [
+        ([[1, 2], [3]], ValueError, 'Its items have different lengths.'),
+        (['a', 'b'], TypeError, 'must have real numbers. Got dtype <U1 instead.'),
+    ],
+)
+def test_invalid_range_option_is_named(rng, error, message):
+    match = f'^must_be_in_range .*{re.escape(message)}'
+    with pytest.raises(error, match=match):
+        validate_array([1], must_be_in_range=rng)

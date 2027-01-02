@@ -34,6 +34,9 @@ import numpy as np
 from pyvista_validation._accelerate import accelerate
 from pyvista_validation._cast_array import _cast_to_numpy
 from pyvista_validation._cast_array import _is_huge_int
+from pyvista_validation._conflicts import _conflict_message
+from pyvista_validation._conflicts import _Options
+from pyvista_validation._messages import _bound_text
 from pyvista_validation._messages import _count_text
 from pyvista_validation._messages import _got_first
 from pyvista_validation._messages import _one_of
@@ -801,7 +804,7 @@ def check_greater_than(
     """
     if not _all_within_bound(array, value, False, strict):
         qualifier = '' if strict else ' or equal to'
-        got = _value_text(_outermost(array, upper=False))
+        got = _bound_text(_outermost(array, upper=False), value)
         msg = f'{name} values must all be greater than{qualifier} {value}. Got {got} instead.'
         raise ValueError(msg)
     return array
@@ -862,7 +865,7 @@ def check_less_than(
     """
     if not _all_within_bound(array, value, True, strict):
         qualifier = '' if strict else ' or equal to'
-        got = _value_text(_outermost(array, upper=True))
+        got = _bound_text(_outermost(array, upper=True), value)
         msg = f'{name} values must all be less than{qualifier} {value}. Got {got} instead.'
         raise ValueError(msg)
     return array
@@ -1090,7 +1093,7 @@ def check_ndim(
     array_ndim = _cast_to_numpy(array).ndim
     if array_ndim != allowed if isinstance(allowed, int) else array_ndim not in allowed:
         ndims = (allowed,) if isinstance(allowed, int) else allowed
-        msg = _negative_message('ndim', ndims) or (
+        msg = _conflict_message(_Options(ndim=ndims), {'ndim': 'ndim'}) or (
             f'{name} must have {_count_text(ndims, "dimension")}. Got {array_ndim} instead.'
         )
         raise ValueError(msg)
@@ -1687,39 +1690,16 @@ def check_length(
         required = f'a maximum length of {max_length}'
     else:
         return sized_input
-    msg = _length_conflict(exact, min_length, max_length) or (
+    options = _Options(
+        length=(exact,) if isinstance(exact, int) else exact,
+        min_length=min_length,
+        max_length=max_length,
+    )
+    names = {'length': 'exact_length', 'min_length': 'min_length', 'max_length': 'max_length'}
+    msg = _conflict_message(options, names) or (
         f'{name} must have {required}. Got {got or f"length {array_len}"} instead.'
     )
     raise ValueError(msg)
-
-
-def _negative_message(parameter: str, values: tuple[int, ...], /) -> str | None:
-    """Return the message for an option that allows only numbers below zero, or None."""
-    if max(values, default=0) >= 0:
-        return None
-    return f'{parameter} must be greater than or equal to 0. Got {max(values)} instead.'
-
-
-def _length_conflict(
-    exact: int | tuple[int, ...] | None,
-    low: int | None,
-    high: int | None,
-    /,
-    names: tuple[str, str, str] = ('exact_length', 'min_length', 'max_length'),
-) -> str | None:
-    """Return the message for length options that no length can meet, or None if one can."""
-    lengths = (exact,) if isinstance(exact, int) else exact or ()
-    at_least, at_most = f'{names[1]}={low}', f'{names[2]}={high}'
-    if low is not None and high is not None and low > high:
-        return f'{at_least} and {at_most} cannot both be met.'
-    given = f'{names[0]}={lengths[0] if len(lengths) == 1 else lengths}'
-    if lengths and low is not None and max(lengths) < low:
-        return f'{given} and {at_least} cannot both be met.'
-    if lengths and high is not None and min(lengths) > high:
-        return f'{given} and {at_most} cannot both be met.'
-    if high is not None and high < 0:
-        return _negative_message(names[2], (high,))
-    return _negative_message(names[0], lengths)
 
 
 def _shape_is_allowed(a: _Shape, b: _Shape) -> bool:
@@ -1790,17 +1770,22 @@ def _sizes(value: object, parameter: str, /) -> int | tuple[int, ...]:
             listed = cast('int | list[int | None] | None', value.tolist())
             if isinstance(listed, int):
                 return listed
-            # A masked item allows no size
-            return tuple(item for item in listed or () if item is not None)
+            if listed is not None:
+                # A masked item allows no size
+                return tuple(item for item in listed if item is not None)
     elif isinstance(value, (tuple, list, range)):
         items = tuple(_whole(item) for item in value)
         if None not in items:
             return cast('tuple[int, ...]', items)
-    msg = (
+    raise _sizes_error(value, parameter)
+
+
+def _sizes_error(value: object, parameter: str, /) -> TypeError:
+    """Return the error for an option that is not one or more integers."""
+    return TypeError(
         f'{parameter} must be an integer or a sequence of integers. '
         f'Got {reprlib.repr(value)} instead.'
     )
-    raise TypeError(msg)
 
 
 def _dims(value: object, parameter: str, /) -> int | tuple[int, ...]:
@@ -1813,6 +1798,8 @@ def _dims(value: object, parameter: str, /) -> int | tuple[int, ...]:
             return cast('tuple[int, ...]', value)
     elif type(value) is int and value >= -1:
         return value
+    if isinstance(value, np.ma.MaskedArray) and np.ma.is_masked(value):
+        raise _sizes_error(value, parameter)
     dims = _sizes(value, parameter)
     lowest = dims if isinstance(dims, int) else min(dims, default=0)
     if lowest < -1:

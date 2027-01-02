@@ -12,21 +12,14 @@ if TYPE_CHECKING:
 
     import numpy.typing as npt
 
-# The most values a message joins as a phrase, rather than showing them as a list.
-_MAX_JOINED = 8
-
 # The letters that stand for the sizes of a shape that can vary.
 _SIZE_LETTERS = 'NMLKJIHG'
 
 
 def _one_of(values: Iterable[str], /) -> str:
     """Return values as a phrase such as ``a, b or c``."""
-    texts = list(values)
-    if len(texts) == 1:
-        return texts[0]
-    if not texts or len(texts) > _MAX_JOINED:
-        return f'one of [{", ".join(texts)}]'
-    return f'{", ".join(texts[:-1])} or {texts[-1]}'
+    *first, last = [*values] or ['one of []']
+    return f'{", ".join(first)} or {last}' if first else last
 
 
 def _value_text(value: object, /) -> str:
@@ -34,6 +27,16 @@ def _value_text(value: object, /) -> str:
     if isinstance(value, np.str_):
         return repr(str(value))
     return str(value) if isinstance(value, (np.number, np.bool_)) else repr(value)
+
+
+def _bound_text(value: object, limit: object, /) -> str:
+    """Return a value as text that stands in the same order to a limit as the value does."""
+    text = _value_text(value)
+    if isinstance(value, (np.float16, np.float32)):
+        exact, shown, bound = value.item(), float(text), cast('float', limit)
+        if (shown < bound, shown > bound) != (exact < bound, exact > bound):
+            return repr(exact)
+    return text
 
 
 def _shape_text(shape: tuple[int, ...], /) -> str:
@@ -51,7 +54,7 @@ def _count_text(numbers: tuple[int, ...], noun: str, /) -> str:
 
 def _got_first(array: npt.ArrayLike, failed: npt.ArrayLike, /) -> str:
     """Return the sentence that shows the first value of an array that failed a check."""
-    flags: npt.NDArray[np.generic[object]] = np.ma.filled(failed, fill_value=False)
+    flags: npt.NDArray[np.generic[object]] = np.asarray(np.ma.filled(failed, fill_value=False))
     values = cast('npt.NDArray[np.generic[object]]', np.asarray(array))
     found = values.reshape(-1)[flags.reshape(-1).astype(bool)]
     return f' Got {_value_text(found[0])} instead.' if found.size else ''
