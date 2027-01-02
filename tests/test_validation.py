@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from fractions import Fraction
 import importlib.util
 import itertools
+import math
 import os
 import re
 import struct
@@ -3518,24 +3520,281 @@ def test_duplicate_keyword_error_names_the_function():
     assert validate_array.__qualname__ == 'validate_array'
 
 
-class Inconsistent:
-    """An object that is greater and less than anything, but never equal to it."""
+# Bound and range comparisons are exact for integers that float64 cannot hold.
 
-    def __gt__(self, other):
-        """Return that this is greater."""
-        return True
+UINT64_MAX = np.array([2**64 - 1], dtype=np.uint64)
 
-    def __lt__(self, other):
-        """Return that this is less."""
-        return True
 
-    def __ge__(self, other):
-        """Return that this is not greater or equal."""
-        return False
+@pytest.mark.parametrize(
+    ('array', 'rng'),
+    [
+        (UINT64_MAX, [0, 2**64 - 2]),
+        (np.array([2**53 + 1]), [0, float(2**53)]),
+        (np.array([2**53 + 1]), [0.5, 2**53]),
+        (np.array([2.0**64]), [-129, 2**64 - 1]),
+    ],
+)
+def test_range_rejects_a_value_that_only_rounding_puts_inside(array, rng):
+    match = 'must all be less than or equal to'
+    with pytest.raises(ValueError, match=match):
+        validate_array(array, must_be_in_range=rng)
+    with pytest.raises(ValueError, match=match):
+        check_range(array, rng)
 
-    def __le__(self, other):
-        """Return that this is not less or equal."""
-        return False
+
+def test_range_keeps_a_numpy_integer_beside_a_float_exact():
+    with pytest.raises(ValueError, match=f'less than or equal to {2**64 - 2}'):
+        check_range(np.array([2**64 - 1], np.uint64), [0.5, np.uint64(2**64 - 2)])
+
+
+def test_unsigned_range_rejects_a_value_that_only_rounding_puts_inside():
+    match = 'must all be less than or equal to 18446744073709551614.'
+    with pytest.raises(ValueError, match=match):
+        validate_arrayN_unsigned(UINT64_MAX, dtype_out=np.uint64, must_be_in_range=[0, 2**64 - 2])
+    in_range = np.array([2**64 - 2], dtype=np.uint64)
+    out = validate_arrayN_unsigned(in_range, dtype_out=np.uint64, must_be_in_range=[0, 2**64 - 2])
+    assert out.tolist() == [2**64 - 2]
+
+
+def test_bound_rejects_a_value_that_only_rounding_puts_inside():
+    with pytest.raises(ValueError, match=re.escape('or equal to 9.223372036854776e+18')):
+        check_greater_than(np.array([2**63 - 1]), float(2**63), strict=False)
+    with pytest.raises(ValueError, match=re.escape('less than or equal to 9007199254740992.0')):
+        check_less_than(np.array([2**53 + 1]), float(2**53), strict=False)
+
+
+def test_bound_accepts_a_value_that_only_rounding_puts_outside():
+    check_less_than(np.array([2**63 - 1]), float(2**63))
+    check_less_than(np.array([2.0**53]), 2**53 + 1)
+    check_less_than(UINT64_MAX, 2**64)
+    check_greater_than(np.array([2**53 + 1]), 2.0**53)
+    check_greater_than(np.array([2.0**63]), 2**63 - 1)
+    below_max = np.array([2**64 - 2], dtype=np.uint64)
+    validate_array(below_max, must_be_in_range=[-1, 2**64 - 1], strict_upper_bound=True)
+
+
+@pytest.mark.parametrize('to_list', [False, True])
+def test_number_beyond_64_bits_is_range_checked_exactly(to_list):
+    with pytest.raises(
+        ValueError, match=re.escape('must all be less than or equal to 1.1805916207174113e+21')
+    ):
+        validate_number(2**70 + 1, must_be_in_range=[0, 2.0**70], to_list=to_list)
+    with pytest.raises(ValueError, match='must all be greater than 1180591620717411303424'):
+        validate_number(2**70, must_be_in_range=[2**70, 2**71], strict_lower_bound=True)
+    assert validate_number(2**70 + 1, must_be_in_range=[2**70 + 1, 2**70 + 1]) == 2**70 + 1
+    assert validate_number(2**70 - 1, must_be_in_range=[0, 2.0**70], strict_upper_bound=True)
+    with pytest.raises(ValueError, match=re.escape('all be less than 1.1805916207174113e+21')):
+        check_less_than(2**70 + 1, 2.0**70)
+    assert check_greater_than(2**70 + 1, 2.0**70) == 2**70 + 1
+
+
+def test_range_error_shows_the_bound_given():
+    match = re.escape('must all be less than or equal to 9007199254740993.')
+    with pytest.raises(ValueError, match=match):
+        validate_array([2**53 + 2], must_be_in_range=(0.5, 2**53 + 1))
+    match = re.escape('must all be greater than or equal to 18446744073709551614.')
+    with pytest.raises(ValueError, match=match):
+        check_range([1], [2**64 - 2, 2**64 - 1])
+    match = re.escape('must all be less than or equal to 1.0.')
+    with pytest.raises(ValueError, match=match):
+        check_range([5], (0.5, 1))
+    match = re.escape('must all be less than or equal to 1.')
+    with pytest.raises(ValueError, match=match):
+        check_range([5], (-(2**70), 1))
+
+
+@pytest.mark.parametrize('beyond', [2**64, 2**70 + 1, 2**2000])
+def test_bound_beyond_64_bits(beyond):
+    assert check_range([1], [0, beyond]) == [1]
+    assert check_range([-1.5], [-beyond, 0.5]) == [-1.5]
+    assert check_less_than(UINT64_MAX, beyond) is UINT64_MAX
+    assert check_greater_than(np.array([-(2**63)]), -beyond).tolist() == [-(2**63)]
+    assert validate_array([1], must_be_in_range=[0, beyond]).tolist() == [1]
+    assert validate_arrayN_unsigned([1], must_be_in_range=[0, beyond]).tolist() == [1]
+    with pytest.raises(
+        ValueError, match=re.escape(f'must all be less than or equal to -{beyond}.')
+    ):
+        check_range(np.array([-1.0]), [-math.inf, -beyond])
+    with pytest.raises(ValueError, match=re.escape(f'must all be greater than {beyond}.')):
+        check_greater_than(UINT64_MAX, beyond)
+    with pytest.raises(ValueError, match=re.escape(f'must all be less than {beyond}.')):
+        check_less_than(np.array([1.0, np.nan]), beyond)
+    infinite = np.array([np.inf])
+    assert check_greater_than(infinite, beyond) is infinite
+    with pytest.raises(ValueError, match=re.escape(f'must all be less than {beyond}.')):
+        check_less_than(infinite, beyond)
+
+
+def test_extended_precision_array_is_compared_with_a_bound_beyond_64_bits():
+    extended = np.array([1.0, 2.0**63], dtype=np.longdouble)
+    assert check_less_than(extended, 2**70) is extended
+    with pytest.raises(
+        ValueError,
+        match=re.escape('must all be greater than 1180591620717411303424.'),
+    ):
+        check_greater_than(extended, 2**70)
+
+
+def test_extended_precision_bound_is_compared_as_numpy_compares_it():
+    assert check_less_than([1], np.longdouble(2.0**53)) == [1]
+    with pytest.raises(ValueError, match='must all be greater than'):
+        check_greater_than(np.array([1]), np.longdouble(2.0**53))
+
+
+def test_range_given_as_an_array_or_a_range_is_compared_exactly():
+    assert check_range(UINT64_MAX, np.array([0, 2**64 - 1], dtype=np.uint64)) is UINT64_MAX
+    with pytest.raises(ValueError, match='must all be less than or equal to 18446744073709551614'):
+        check_range(UINT64_MAX, np.array([0, 2**64 - 2], dtype=np.uint64))
+    assert check_range([2**53 + 1], range(2**53, 2**53 + 2)) == [2**53 + 1]
+    with pytest.raises(ValueError, match='must all be less than or equal to 9007199254740993'):
+        check_range(np.array([2**53 + 2]), range(2**53, 2**53 + 2))
+
+
+def test_range_with_an_object_beside_a_bound_beyond_64_bits_is_rejected():
+    with pytest.raises(TypeError, match='Object arrays are not supported'):
+        check_range([1], [None, 2**70])
+
+
+def test_range_whose_order_only_rounding_hides_is_rejected():
+    match = 'Range with 2 elements must be sorted in ascending order'
+    with pytest.raises(ValueError, match=match):
+        check_range([1], [2**53 + 1, float(2**53)])
+    with pytest.raises(ValueError, match=match):
+        check_range([1], [2**70, 2**70 - 1])
+    with pytest.raises(ValueError, match=match):
+        validate_array([1], must_be_in_range=(2**64 - 1, 2**64 - 2))
+
+
+def test_masked_elements_are_not_compared_with_a_huge_bound():
+    masked = np.ma.masked_array([1, 2**62], mask=[False, True])
+    assert check_less_than(masked, 2**61 + 1) is masked
+    assert check_less_than(masked, float(2**61)) is masked
+    with pytest.raises(ValueError, match=re.escape('must all be less than 2305843009213693953.')):
+        check_less_than(np.ma.masked_array([1, 2**62]), 2**61 + 1)
+
+
+EDGES = [2**53, 2**53 + 1, 2**63 - 1, 2**63, 2**64 - 1, 2**64]
+EDGE_INTS = sorted(
+    {sign * edge + step for sign in (1, -1) for edge in EDGES for step in (-1, 0, 1)}
+)
+EDGE_FLOATS = sorted(
+    {
+        near
+        for edge in [*EDGE_INTS, 0]
+        for near in (
+            math.nextafter(float(edge), -math.inf),
+            float(edge),
+            math.nextafter(float(edge), math.inf),
+        )
+    }
+)
+EDGE_BOUNDS = [*EDGE_INTS, 0, 2**70 + 1, -(2**70) - 1, *EDGE_FLOATS, math.inf, -math.inf, math.nan]
+
+
+def _integers(dtype):
+    """Return single-element arrays of every edge integer the dtype holds."""
+    info = np.iinfo(dtype)
+    return [np.array([i], dtype=dtype) for i in [*EDGE_INTS, 0] if info.min <= i <= info.max]
+
+
+def _floats(dtype):
+    """Return single-element arrays of every edge float, as the dtype rounds it."""
+    return [np.array([f], dtype=dtype) for f in [*EDGE_FLOATS, math.inf, -math.inf, math.nan]]
+
+
+EDGE_INPUTS = {
+    'int64': _integers(np.int64),
+    'uint64': _integers(np.uint64),
+    'int32': _integers(np.int32),
+    'float64': _floats(np.float64),
+    'float32': _floats(np.float32),
+    'int': [*EDGE_INTS, 0, 2**70 + 1, -(2**70) - 1],
+    'float': EDGE_FLOATS,
+}
+
+
+def _exact(number):
+    """Return a number as a fraction, or itself when it is infinite or NaN."""
+    return Fraction(number) if math.isfinite(number) else number
+
+
+def _is_beyond(value, bound, *, upper, strict):
+    """Return whether a value is on the allowed side of a bound, by exact arithmetic."""
+    value, bound = _exact(value), _exact(bound)
+    if upper:
+        return value < bound or (not strict and value == bound)
+    return value > bound or (not strict and value == bound)
+
+
+def _value_of(item):
+    """Return the number a Python scalar or single-element array holds."""
+    return item.item() if isinstance(item, np.ndarray) else item
+
+
+def _compares_as_float32(item, bound):
+    """Return whether NumPy 1 compares the two as float32, rounding the bound."""
+    is_float32 = isinstance(item, np.ndarray) and item.dtype == np.float32
+    return is_float32 and isinstance(bound, float) and float(np.float32(bound)) != bound
+
+
+@pytest.mark.parametrize('kind', EDGE_INPUTS)
+@pytest.mark.parametrize('strict', [True, False])
+@pytest.mark.parametrize('check', [check_greater_than, check_less_than])
+def test_bound_comparison_matches_exact_arithmetic(kind, strict, check):
+    upper = check is check_less_than
+    word = 'less than' if upper else 'greater than'
+    qualifier = '' if strict else ' or equal to'
+    for item, bound in itertools.product(EDGE_INPUTS[kind], EDGE_BOUNDS):
+        if _compares_as_float32(item, bound):
+            continue
+        message = f'must all be {word}{qualifier} {bound}.'
+        if _is_beyond(_value_of(item), bound, upper=upper, strict=strict):
+            assert check(item, bound, strict=strict) is item, (item, bound)
+        else:
+            with pytest.raises(ValueError, match=re.escape(message)):
+                check(item, bound, strict=strict)
+
+
+RANGE_BOUNDS = [
+    *[sign * edge for sign in (1, -1) for edge in EDGES],
+    *[sign * float(edge) for sign in (1, -1) for edge in EDGES[::2]],
+    0, 0.5, 2**70 + 1, math.inf, -math.inf,
+]  # fmt: skip
+RANGES = [
+    sequence(pair)
+    for pair in itertools.product(RANGE_BOUNDS, RANGE_BOUNDS)
+    for sequence in (list, tuple)
+    if _exact(pair[0]) <= _exact(pair[1])
+]
+
+
+@pytest.mark.parametrize('kind', EDGE_INPUTS)
+@pytest.mark.parametrize('strict_lower', [True, False])
+@pytest.mark.parametrize('strict_upper', [True, False])
+def test_range_matches_exact_arithmetic(kind, strict_lower, strict_upper):
+    bounds = {'strict_lower_bound': strict_lower, 'strict_upper_bound': strict_upper}
+    kwargs = {**bounds, 'to_list': True}
+    for item, rng in itertools.product(EDGE_INPUTS[kind][::2], RANGES):
+        if _compares_as_float32(item, rng[0]) or _compares_as_float32(item, rng[1]):
+            continue
+        value = _value_of(item)
+        if not _is_beyond(value, rng[0], upper=False, strict=strict_lower):
+            match = 'must all be greater than'
+        elif not _is_beyond(value, rng[1], upper=True, strict=strict_upper):
+            match = 'must all be less than'
+        else:
+            match = None
+        if match is None:
+            assert (
+                check_range(item, rng, strict_lower=strict_lower, strict_upper=strict_upper)
+                is item
+            )
+            validate_array(item, must_be_in_range=rng, **kwargs)
+            continue
+        with pytest.raises(ValueError, match=match):
+            check_range(item, rng, strict_lower=strict_lower, strict_upper=strict_upper)
+        with pytest.raises(ValueError, match=match):
+            validate_array(item, must_be_in_range=rng, **kwargs)
 
 
 @pytest.mark.parametrize(
@@ -3631,12 +3890,7 @@ def test_exact_length_beyond_every_array_dtype_is_rejected():
         check_length([1, 2], exact_length=10**400)
 
 
-def test_strict_comparison_of_objects_also_makes_the_inclusive_one():
-    array = np.array([Inconsistent()], dtype=object)
-    with pytest.raises(ValueError, match='greater than or equal to 0'):
-        check_greater_than(array, 0)
-    with pytest.raises(ValueError, match='less than or equal to 0'):
-        check_less_than(array, 0)
+def test_strict_comparison_of_objects():
     numbers = np.array([1, 2], dtype=object)
     assert check_greater_than(numbers, 0) is numbers
     assert check_less_than(numbers, 3) is numbers

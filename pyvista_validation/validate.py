@@ -35,8 +35,11 @@ from pyvista_validation._cast_array import _is_huge_int
 from pyvista_validation._cast_array import _object_array_error
 from pyvista_validation._cast_array import _to_tuple
 from pyvista_validation._cast_array import _tolist
+from pyvista_validation.check import _FLOAT64_EXACT
+from pyvista_validation.check import _bounds_as_given
 from pyvista_validation.check import _dtype_of
 from pyvista_validation.check import _issubdtype
+from pyvista_validation.check import _range_array
 from pyvista_validation.check import check_contains
 from pyvista_validation.check import check_finite
 from pyvista_validation.check import check_integer
@@ -914,7 +917,7 @@ def validate_array(
             check_integer(numeric, strict=False, name=name)
     if must_be_in_range is not None:
         check_range(
-            numeric,
+            cast('int', arr) if _is_huge_int(arr) else numeric,
             must_be_in_range,
             strict_lower=strict_lower_bound,
             strict_upper=strict_upper_bound,
@@ -2097,8 +2100,9 @@ def validate_arrayN_unsigned(  # noqa: N802
     # Report a value above what the output dtype can hold as a range error
     limit = cast('_Limits', _integer_limits(cast('_DTypeLike', dtype_out)))[1]
     user_range = kwargs.get('must_be_in_range')
-    rng = _cast_to_numpy([0, limit] if user_range is None else user_range)
-    kwargs['must_be_in_range'] = [rng.item(0), min(rng.item(1), limit)]
+    given = [0, limit] if user_range is None else user_range
+    lower, upper = _bounds_as_given(given, _range_array(given))
+    kwargs['must_be_in_range'] = cast('VectorLikeFloat', [lower, min(upper, limit)])
 
     return cast('_ArrayNUnsignedOut', validate_arrayN(arr, reshape=reshape, **kwargs))
 
@@ -2386,9 +2390,6 @@ def _changes_shape(shape: tuple[int, ...], reshape_to: object, /) -> bool:
 # The first integer that ``int64`` cannot hold, as the float NumPy reads it as.
 _FIRST_BEYOND_INT64 = 2.0**63
 
-# The largest magnitude below which ``float64`` holds every integer.
-_EXACT_AS_FLOAT = 2.0**53
-
 
 def _asarray_any(
     obj: object, dtype: _DTypeLike | type[object] | None = None, /
@@ -2476,7 +2477,7 @@ def _reread_integers(
     if not array.size:
         return None
     low, high = _span(array)
-    if -_EXACT_AS_FLOAT < low <= high < _EXACT_AS_FLOAT:
+    if -_FLOAT64_EXACT < low <= high < _FLOAT64_EXACT:
         return None
     lowest, highest = limits
     # The largest 64-bit integer reads as the float one above it

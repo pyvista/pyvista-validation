@@ -47,9 +47,34 @@ static float half_to_float(npy_uint16 h)
     return value;
 }
 
-static inline double bound_double(const bound *b)
+#define TWO_53 9007199254740992.0
+#define TWO_63 9223372036854775808.0
+#define TWO_64 18446744073709551616.0
+
+/* Where a double lies beside an integer bound: -1 below, 0 equal, 1 above, 2 for NaN. */
+static int double_beside(double d, const bound *b)
 {
-    return b->kind == BOUND_INT ? (double)b->i : b->kind == BOUND_UINT ? (double)b->u : b->d;
+    if (d != d) {
+        return 2;
+    }
+    double whole = floor(d);
+    if (b->kind == BOUND_INT) {
+        if (d >= TWO_63 || d < -TWO_63) {
+            return d > 0 ? 1 : -1;
+        }
+        if ((npy_int64)whole != b->i) {
+            return (npy_int64)whole < b->i ? -1 : 1;
+        }
+    }
+    else {
+        if (d >= TWO_64 || d < 0) {
+            return d > 0 ? 1 : -1;
+        }
+        if ((npy_uint64)whole != b->u) {
+            return (npy_uint64)whole < b->u ? -1 : 1;
+        }
+    }
+    return d > whole;
 }
 
 /* A bound as one element category sees it, so that the loops compare without branching. */
@@ -61,14 +86,47 @@ typedef struct {
     int strict;
 } limit;
 
-static limit float_limit(const bound *b, int set, int strict)
+/* The limits of a float array: the float nearest an integer bound, strict when that float is
+ * on the excluded side of the integer. */
+static limit float_limit(const bound *b, int set, int strict, int is_low)
 {
     limit l = {L_NONE, 0, 0, 0, strict};
-    if (set) {
-        l.kind = L_DBL;
-        l.d = bound_double(b);
+    if (!set) {
+        return l;
+    }
+    l.kind = L_DBL;
+    if (b->kind == BOUND_DOUBLE) {
+        l.d = b->d;
+        return l;
+    }
+    l.d = b->kind == BOUND_INT ? (double)b->i : (double)b->u;
+    if (fabs(l.d) >= TWO_53) {
+        int beside = double_beside(l.d, b);
+        if (beside != 0) {
+            l.strict = is_low ? beside < 0 : beside > 0;
+        }
     }
     return l;
+}
+
+/* A finite double bound within [lowest, past) as the whole number at or below it, strict
+ * when that number is on the excluded side; outside, every element passes or none does. */
+static void whole_limit(limit *l, double d, double lowest, double past, int is_low)
+{
+    if (d != d) {
+        l->kind = L_NEVER;
+    }
+    else if (d >= past) {
+        l->kind = is_low ? L_NEVER : L_ALWAYS;
+    }
+    else if (d < lowest) {
+        l->kind = is_low ? L_ALWAYS : L_NEVER;
+    }
+    else {
+        int fraction = d > floor(d);
+        l->d = floor(d);
+        l->strict = is_low ? l->strict || fraction : l->strict && !fraction;
+    }
 }
 
 /* The limits of a signed integer array: a uint64 beyond int64 is above every element. */
@@ -79,8 +137,9 @@ static limit signed_limit(const bound *b, int set, int strict, int is_low)
         return l;
     }
     if (b->kind == BOUND_DOUBLE) {
-        l.kind = L_DBL;
-        l.d = b->d;
+        l.kind = L_INT;
+        whole_limit(&l, b->d, -TWO_63, TWO_63, is_low);
+        l.i = l.kind == L_INT ? (npy_int64)l.d : 0;
     }
     else if (b->kind == BOUND_INT) {
         l.kind = L_INT;
@@ -100,8 +159,9 @@ static limit unsigned_limit(const bound *b, int set, int strict, int is_low)
         return l;
     }
     if (b->kind == BOUND_DOUBLE) {
-        l.kind = L_DBL;
-        l.d = b->d;
+        l.kind = L_UINT;
+        whole_limit(&l, b->d, 0.0, TWO_64, is_low);
+        l.u = l.kind == L_UINT ? (npy_uint64)l.d : 0;
     }
     else if (b->kind == BOUND_INT && b->i < 0) {
         l.kind = is_low ? L_ALWAYS : L_NEVER;
@@ -239,8 +299,8 @@ static inline int limits_pair(const limit *low, const limit *high)
     }                                                                                           \
     static int NAME(const CTYPE *x, npy_intp n, npy_intp step, const values_spec *s)            \
     {                                                                                           \
-        limit low = float_limit(&s->low, s->low_set, s->strict_low);                            \
-        limit high = float_limit(&s->high, s->high_set, s->strict_high);                        \
+        limit low = float_limit(&s->low, s->low_set, s->strict_low, 1);                         \
+        limit high = float_limit(&s->high, s->high_set, s->strict_high, 0);                     \
         int nonnegative = s->nonnegative;                                                       \
         trim_float_limits(&low, &high, &nonnegative);                                           \
         if (limits_pair(&low, &high)) {                                                         \
@@ -582,8 +642,16 @@ static int read_bound(PyArrayObject *array, npy_intp index, bound *b)
 /* Whether low <= high, the way check_sorted decides it for the two elements. */
 static int bounds_ordered(const bound *low, const bound *high)
 {
-    if (low->kind == BOUND_DOUBLE || high->kind == BOUND_DOUBLE) {
-        return bound_double(low) <= bound_double(high);
+    if (low->kind == BOUND_DOUBLE && high->kind == BOUND_DOUBLE) {
+        return low->d <= high->d;
+    }
+    if (low->kind == BOUND_DOUBLE) {
+        int beside = double_beside(low->d, high);
+        return beside == -1 || beside == 0;
+    }
+    if (high->kind == BOUND_DOUBLE) {
+        int beside = double_beside(high->d, low);
+        return beside == 0 || beside == 1;
     }
     /* A bound is unsigned only beyond the int64 range */
     if (low->kind != high->kind) {
@@ -633,7 +701,7 @@ static int scalar_bound(PyObject *value, bound *b)
     return ok;
 }
 
-/* An exact float, or an exact int that fits int64, as a bound. 1, or 0 for anything else. */
+/* An exact float, or an exact int that fits 64 bits, as a bound. 1, or 0 for anything else. */
 static int plain_bound(PyObject *value, bound *b)
 {
     if (PyFloat_CheckExact(value)) {
@@ -646,9 +714,18 @@ static int plain_bound(PyObject *value, bound *b)
     }
     int overflow;
     long long whole = PyLong_AsLongLongAndOverflow(value, &overflow);
+    if (overflow != 0) {
+        return scalar_bound(value, b);
+    }
     b->kind = BOUND_INT;
     b->i = whole;
-    return overflow == 0;
+    return 1;
+}
+
+/* Whether NumPy may have rounded an integer to make this element of a double array. */
+static int maybe_rounded(const bound *b)
+{
+    return b->kind == BOUND_DOUBLE && fabs(b->d) >= TWO_53 && fabs(b->d) <= DBL_MAX;
 }
 
 /* check_range's rng: two ordered real numbers as bounds. 1, or 0 when Python would raise. */
@@ -660,12 +737,6 @@ static int range_bounds(PyObject *rng, bound *low, bound *high)
         PyObject *first = is_list ? PyList_GetItem(rng, 0) : PyTuple_GetItem(rng, 0);
         PyObject *second = is_list ? PyList_GetItem(rng, 1) : PyTuple_GetItem(rng, 1);
         if (plain_bound(first, low) && plain_bound(second, high)) {
-            /* NumPy makes the pair one array: an int beside a float becomes a float */
-            if (low->kind != high->kind) {
-                bound *whole = low->kind == BOUND_INT ? low : high;
-                whole->d = (double)whole->i;
-                whole->kind = BOUND_DOUBLE;
-            }
             return bounds_ordered(low, high);
         }
     }
@@ -676,6 +747,10 @@ static int range_bounds(PyObject *rng, bound *low, bound *high)
     }
     int ok = PyArray_NDIM(array) == 1 && PyArray_DIM(array, 0) == 2 &&
              read_bound(array, 0, low) && read_bound(array, 1, high) && bounds_ordered(low, high);
+    /* Python compares the integers as given, and a sequence may hold one the array rounded */
+    if (ok && !PyArray_Check(rng) && (maybe_rounded(low) || maybe_rounded(high))) {
+        ok = 0;
+    }
     Py_DECREF(array);
     return ok;
 }
