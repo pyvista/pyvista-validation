@@ -329,7 +329,7 @@ PyMODINIT_FUNC PyInit__fast(void)
         cache.np_broadcast_to == NULL || cache.np_generic == NULL) {
         return NULL; /* GCOV_EXCL_LINE */
     }
-    if (build_specs() < 0 || build_int_range() < 0 || find_default_int() < 0 ||
+    if (build_specs() < 0 || find_default_int() < 0 ||
         find_int_descr() < 0) {
         return NULL; /* GCOV_EXCL_LINE */
     }

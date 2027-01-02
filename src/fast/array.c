@@ -2,6 +2,16 @@
 
 #define MAXDIMS 64
 
+/* Whether NumPy always makes a new array from an object of this type; a structured scalar is a
+ * view of the array it comes from. */
+static int makes_new_array(PyObject *obj)
+{
+    return PyList_CheckExact(obj) || PyTuple_CheckExact(obj) || PyRange_Check(obj) ||
+           PyFloat_CheckExact(obj) || PyLong_CheckExact(obj) || PyBool_Check(obj) ||
+           PyComplex_CheckExact(obj) || PyUnicode_CheckExact(obj) || PyBytes_CheckExact(obj) ||
+           (PyArray_IsScalar(obj, Generic) && !PyArray_IsScalar(obj, Void));
+}
+
 /* Whether an array is an np.ma.MaskedArray; none exists until numpy.ma is imported. */
 static inline int is_masked(PyObject *array)
 {
@@ -37,9 +47,15 @@ static PyObject *as_array(PyObject *obj, int as_any, int copy)
         Py_DECREF(array);
         RETURN_FALLBACK;
     }
-    /* An empty array shares no memory, so _cast_to_numpy leaves it alone; a sequence has
-     * already become a new array */
-    if (copy && PyArray_Check(obj) && PyArray_SIZE((PyArrayObject *)array) > 0) {
+    /* An empty array shares no memory with the array it views, so _cast_to_numpy leaves it
+     * alone; any other object may share its memory unless NumPy made a new array from it */
+    int shares = PyArray_Check(obj) ? PyArray_SIZE((PyArrayObject *)array) > 0 : !makes_new_array(obj);
+    if (copy && shares) {
+        /* A subclass copies itself through its own method, in Python */
+        if (!PyArray_CheckExact(array)) {
+            Py_DECREF(array);
+            RETURN_FALLBACK;
+        }
         PyObject *copied = PyArray_NewCopy((PyArrayObject *)array, NPY_CORDER);
         Py_DECREF(array);
         if (copied == NULL) {
@@ -67,6 +83,21 @@ static PyObject *any_array(PyObject *obj)
 static int is_real_type(int typenum)
 {
     return PyTypeNum_ISINTEGER(typenum) || PyTypeNum_ISFLOAT(typenum);
+}
+
+/* A Python or NumPy integer as a double; 0 for anything else, a boolean or timedelta included. */
+static int integer_as_double(PyObject *obj, double *value)
+{
+    if (PyBool_Check(obj) || PyArray_IsScalar(obj, Timedelta) ||
+        !(PyLong_Check(obj) || PyArray_IsScalar(obj, Integer))) {
+        return 0;
+    }
+    *value = PyFloat_AsDouble(obj);
+    if (*value == -1.0 && PyErr_Occurred()) {
+        PyErr_Clear();
+        return 0;
+    }
+    return 1;
 }
 
 /* A Python number as a double; 0 when it is not one Python would accept as a number. */
@@ -168,17 +199,21 @@ static int shape_ok(PyArrayObject *array, PyObject *spec)
     return dims_ok(PyArray_DIMS(array), PyArray_NDIM(array), spec);
 }
 
-/* Read the numbers an array-like holds as doubles, for the small specs that name sizes.
- * Returns the count, or -1 when they are not plain real numbers or are masked. */
+/* Read the integers a NumPy integer or an integer array of at most one dimension holds as
+ * doubles, for the small specs that name sizes. Returns the count, or -1 for anything else,
+ * such as a masked array. */
 static Py_ssize_t read_numbers(PyObject *spec, double **numbers, PyObject **holder)
 {
-    PyArrayObject *array = (PyArrayObject *)PyArray_FromAny(spec, NULL, 0, 0, 0, NULL);
-    if (array == NULL) {
-        PyErr_Clear();
+    if (!PyArray_Check(spec) && !PyArray_IsScalar(spec, Integer)) {
         return -1;
     }
-    int typenum = PyArray_TYPE(array);
-    if (!(is_real_type(typenum) || typenum == NPY_BOOL) || is_masked((PyObject *)array)) {
+    PyArrayObject *array = (PyArrayObject *)PyArray_FromAny(spec, NULL, 0, 0, 0, NULL);
+    if (array == NULL) {
+        PyErr_Clear(); /* GCOV_EXCL_LINE */
+        return -1; /* GCOV_EXCL_LINE */
+    }
+    if (!PyTypeNum_ISINTEGER(PyArray_TYPE(array)) || PyArray_NDIM(array) > 1 ||
+        is_masked((PyObject *)array)) {
         Py_DECREF(array);
         return -1;
     }
@@ -194,46 +229,40 @@ static Py_ssize_t read_numbers(PyObject *spec, double **numbers, PyObject **hold
     return PyArray_SIZE((PyArrayObject *)doubles);
 }
 
-/* Whether `value` is among the exact ints of a list or tuple, when a double holds every one of
- * them exactly: 1, 0, or -1 for any other spec. */
-static int plain_ints_hold(PyObject *spec, npy_intp value)
+/* Whether `value` equals a Python int. 1, 0, or -1 to fall back for anything else. */
+static int equals_int(npy_intp value, PyObject *spec)
 {
-    int is_list = PyList_CheckExact(spec);
-    if (!is_list && !PyTuple_CheckExact(spec)) {
+    if (!PyLong_CheckExact(spec) && (PyBool_Check(spec) || !PyLong_Check(spec))) {
         return -1;
     }
-    Py_ssize_t n = is_list ? PyList_Size(spec) : PyTuple_Size(spec);
-    int found = n > 0 ? 0 : -1;
-    for (Py_ssize_t i = 0; i < n; i++) {
-        PyObject *item = is_list ? PyList_GetItem(spec, i) : PyTuple_GetItem(spec, i);
-        if (!PyLong_CheckExact(item)) {
-            return -1;
-        }
-        int overflow;
-        long long v = PyLong_AsLongLongAndOverflow(item, &overflow);
-        if (overflow != 0 || v <= -(1LL << 53) || v >= (1LL << 53)) {
-            return -1;
-        }
-        found |= v == value;
+    long v = PyLong_AsLong(spec);
+    if (v == -1 && PyErr_Occurred()) {
+        PyErr_Clear();
+        return -1;
     }
-    return found;
+    return v == value;
 }
 
-/* Whether `value` is among the numbers of `spec`, the way `value in np.atleast_1d(spec)`
- * decides it. 1, 0, or -1 to fall back. */
-static int number_in(npy_intp value, PyObject *spec, int whole)
+/* Whether `value` is the integer `spec`, or among the integers of a list, a tuple or an
+ * array. 1, 0, or -1 to fall back. */
+static int number_in(npy_intp value, PyObject *spec)
 {
     if (PyLong_Check(spec)) {
-        long v = PyLong_AsLong(spec);
-        if (v == -1 && PyErr_Occurred()) {
-            PyErr_Clear();
-            return -1;
-        }
-        return v == value;
+        return equals_int(value, spec);
     }
-    int among = plain_ints_hold(spec, value);
-    if (among >= 0) {
-        return among;
+    if (PyList_Check(spec) || PyTuple_Check(spec)) {
+        Py_ssize_t n = PySequence_Size(spec);
+        int found = 0;
+        for (Py_ssize_t i = 0; i < n; i++) {
+            PyObject *item = PyList_Check(spec) ? PyList_GetItem(spec, i) : PyTuple_GetItem(spec, i);
+            int equal = item == NULL ? -1 : equals_int(value, item);
+            if (equal < 0) {
+                PyErr_Clear();
+                return -1;
+            }
+            found |= equal;
+        }
+        return found;
     }
     double *numbers;
     PyObject *holder;
@@ -243,7 +272,8 @@ static int number_in(npy_intp value, PyObject *spec, int whole)
     }
     int found = 0;
     for (Py_ssize_t i = 0; i < n; i++) {
-        if (whole && numbers[i] != floor(numbers[i])) {
+        /* Beyond 2**53 a double no longer tells neighbouring integers apart */
+        if (fabs(numbers[i]) > 9007199254740992.0) {
             found = -1;
             break;
         }
@@ -259,16 +289,16 @@ static int number_in(npy_intp value, PyObject *spec, int whole)
 static int length_checks(npy_intp length, PyObject *exact, PyObject *minimum, PyObject *maximum)
 {
     if (exact != NULL) {
-        int found = number_in(length, exact, 1);
+        int found = number_in(length, exact);
         if (found != 1) {
             return found;
         }
     }
     double low = 0, high = 0;
-    if (minimum != NULL && (!as_double(minimum, &low) || !isfinite(low))) {
+    if (minimum != NULL && !integer_as_double(minimum, &low)) {
         return -1;
     }
-    if (maximum != NULL && (!as_double(maximum, &high) || !isfinite(high))) {
+    if (maximum != NULL && !integer_as_double(maximum, &high)) {
         return -1;
     }
     if (minimum != NULL && maximum != NULL && !(low <= high)) {
@@ -315,6 +345,20 @@ static PyArray_Descr *dtype_of(PyObject *obj)
     return descr;
 }
 
+/* Whether an array has the dimensions given, -1 standing for any size. */
+static int has_dims(PyArrayObject *array, const npy_intp *dims, int nd)
+{
+    if (PyArray_NDIM(array) != nd) {
+        return 0;
+    }
+    for (int i = 0; i < nd; i++) {
+        if (dims[i] != -1 && dims[i] != PyArray_DIM(array, i)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /* np.broadcast_to for a plain ndarray: a read-only view with zero strides where the array
  * repeats. FALLBACK when the shapes are incompatible, which Python reports. */
 static PyObject *broadcast_view(PyArrayObject *array, npy_intp *dims, int nd)
@@ -358,6 +402,9 @@ static int subdtype(PyArray_Descr *descr, PyObject *base)
 {
     PyObject *cls;
     PyArray_Descr *base_descr = NULL;
+    if (base == Py_None) {
+        return -1;
+    }
     if (PyType_Check(base) && PyType_IsSubtype((PyTypeObject *)base, (PyTypeObject *)cache.np_generic)) {
         cls = base;
     }
@@ -384,6 +431,11 @@ static int subdtype_ok(PyArray_Descr *descr, PyObject *base)
         return subdtype(descr, base);
     }
     Py_ssize_t n = PySequence_Size(base);
+    /* None among the bases is an error whichever of them matches */
+    if (PySequence_Contains(base, Py_None) != 0) {
+        PyErr_Clear();
+        return -1;
+    }
     for (Py_ssize_t i = 0; i < n; i++) {
         PyObject *item = PySequence_GetItem(base, i);
         if (item == NULL) {

@@ -299,7 +299,7 @@ static PyObject *small_core(PyObject *const *a, small *s, values_spec *spec, int
     if (GIVEN(a[A_SHAPE]) && dims_ok(&s->n, s->ndim, a[A_SHAPE]) != 1) {
         return NULL;
     }
-    if (GIVEN(a[A_NDIM]) && number_in(s->ndim, a[A_NDIM], 0) != 1) {
+    if (GIVEN(a[A_NDIM]) && number_in(s->ndim, a[A_NDIM]) != 1) {
         return NULL;
     }
     npy_intp dims[MAXDIMS];
@@ -406,7 +406,8 @@ static PyObject *array_core(PyObject *const *a)
     int nonnegative = truth(a[A_NONNEGATIVE], 0);
     int finite = truth(a[A_FINITE], 0);
     int integer = truth(a[A_INTEGER], 0);
-    int sorted_ = truth(a[A_SORTED], 0);
+    /* Anything but None and False asks for the check, or is an argument that Python rejects */
+    int sorted_ = GIVEN(a[A_SORTED]) && a[A_SORTED] != Py_False;
     int unique = truth(a[A_UNIQUE], 0);
     if ((as_any | copy | to_list_ | to_tuple_ | must_be_real | nonnegative | finite | integer |
          sorted_ | unique) < 0) {
@@ -452,7 +453,7 @@ static PyObject *array_core(PyObject *const *a)
     if (GIVEN(a[A_SHAPE]) && shape_ok(array, a[A_SHAPE]) != 1) {
         DECLINE;
     }
-    if (GIVEN(a[A_NDIM]) && number_in(PyArray_NDIM(array), a[A_NDIM], 0) != 1) {
+    if (GIVEN(a[A_NDIM]) && number_in(PyArray_NDIM(array), a[A_NDIM]) != 1) {
         DECLINE;
     }
 
@@ -490,6 +491,10 @@ static PyObject *array_core(PyObject *const *a)
             }
             out = reshaped;
             array = (PyArrayObject *)out;
+            /* A subclass may keep a shape of its own, which Python reports */
+            if (!PyArray_CheckExact(array) && !has_dims(array, dims, n)) {
+                DECLINE;
+            }
         }
     }
     if (GIVEN(a[A_BROADCAST])) {
@@ -517,6 +522,9 @@ static PyObject *array_core(PyObject *const *a)
             }
             out = broadcast;
             array = (PyArrayObject *)out;
+            if (!PyArray_Check(out) || !has_dims(array, dims, n)) {
+                DECLINE;
+            }
         }
     }
 
@@ -656,7 +664,6 @@ static struct {
     PyObject *three;            /* (3,) */
     PyObject *dimensionalities; /* [0, 3] */
     PyObject *int_type;         /* int */
-    PyObject *int_range;        /* [0, the largest int] */
 } spec;
 
 static int build_specs(void)
@@ -710,7 +717,7 @@ static int bind_family(PyObject *const *args, Py_ssize_t nargs, PyObject *kwname
     return 0;
 }
 
-static const int SHAPE_AND_RESHAPE[] = {A_SHAPE, A_RESHAPE};
+static const int NEW_SHAPES[] = {A_SHAPE, A_RESHAPE, A_BROADCAST};
 
 /* validate_number and validate_dimensionality reshape a single element to a scalar. */
 static int scalar_shape(PyObject **a)
@@ -730,7 +737,7 @@ static int scalar_shape(PyObject **a)
 static PyObject *fast_validate_number(PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
 {
     PyObject *a[F_COUNT];
-    if (bind_family(args, nargs, kwnames, a, 1, 0, SHAPE_AND_RESHAPE, 2) < 0 || scalar_shape(a) < 0) {
+    if (bind_family(args, nargs, kwnames, a, 1, 0, NEW_SHAPES, 3) < 0 || scalar_shape(a) < 0) {
         RETURN_FALLBACK;
     }
     if (a[A_TO_LIST] == NULL) {
@@ -742,13 +749,13 @@ static PyObject *fast_validate_number(PyObject *const *args, Py_ssize_t nargs, P
     return array_core(a);
 }
 
-static const int SHAPE_AND_SORTED[] = {A_SHAPE, A_SORTED};
+static const int DATA_RANGE_FIXED[] = {A_SHAPE, A_RESHAPE, A_BROADCAST, A_SORTED};
 
 static PyObject *fast_validate_data_range(PyObject *const *args, Py_ssize_t nargs,
                                           PyObject *kwnames)
 {
     PyObject *a[F_COUNT];
-    if (bind_family(args, nargs, kwnames, a, 0, 0, SHAPE_AND_SORTED, 2) < 0) {
+    if (bind_family(args, nargs, kwnames, a, 0, 0, DATA_RANGE_FIXED, 4) < 0) {
         RETURN_FALLBACK;
     }
     a[A_SHAPE] = spec.two;
@@ -767,7 +774,7 @@ static PyObject *fast_validate_data_range(PyObject *const *args, Py_ssize_t narg
 static PyObject *fast_validate_arrayNx3(PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
 {
     PyObject *a[F_COUNT];
-    if (bind_family(args, nargs, kwnames, a, 1, 0, SHAPE_AND_RESHAPE, 2) < 0) {
+    if (bind_family(args, nargs, kwnames, a, 1, 0, NEW_SHAPES, 3) < 0) {
         RETURN_FALLBACK;
     }
     int reshape = truth(a[F_RESHAPE], 1);
@@ -800,39 +807,25 @@ static int flat_shape(PyObject **a)
 static PyObject *fast_validate_arrayN(PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
 {
     PyObject *a[F_COUNT];
-    if (bind_family(args, nargs, kwnames, a, 1, 0, SHAPE_AND_RESHAPE, 2) < 0 || flat_shape(a) < 0) {
+    if (bind_family(args, nargs, kwnames, a, 1, 0, NEW_SHAPES, 3) < 0 || flat_shape(a) < 0) {
         RETURN_FALLBACK;
     }
     return array_core(a);
 }
 
-static const int UNSIGNED_FIXED[] = {A_SHAPE, A_RESHAPE, A_INTEGER, A_NONNEGATIVE, A_RANGE};
+static const int UNSIGNED_FIXED[] = {A_SHAPE, A_RESHAPE, A_BROADCAST, A_INTEGER, A_NONNEGATIVE};
 
-/* The largest value of an integer dtype as a Python int, or NULL for another dtype. */
-static PyObject *integer_limit(PyObject *dtype)
+/* Whether an object names an integer dtype. */
+static int is_integer_dtype(PyObject *dtype)
 {
     PyArray_Descr *descr = NULL;
-    if (!PyArray_DescrConverter(dtype, &descr)) {
+    if (dtype == Py_None || !PyArray_DescrConverter(dtype, &descr)) {
         PyErr_Clear();
-        return NULL;
+        return 0;
     }
     int typenum = descr->type_num;
-    int bits = 8 * (int)PyDataType_ELSIZE(descr);
     Py_DECREF(descr);
-    if (!PyTypeNum_ISINTEGER(typenum)) {
-        return NULL;
-    }
-    npy_uint64 limit = PyTypeNum_ISUNSIGNED(typenum) ? (bits == 64 ? NPY_MAX_UINT64 : ((npy_uint64)1 << bits) - 1)
-                                                     : ((npy_uint64)1 << (bits - 1)) - 1;
-    return PyLong_FromUnsignedLongLong(limit);
-}
-
-/* The range validate_arrayN_unsigned gives the builtin `int`, built once. */
-static int build_int_range(void)
-{
-    PyObject *limit = integer_limit(spec.int_type);
-    spec.int_range = limit == NULL ? NULL : Py_BuildValue("[iN]", 0, limit);
-    return spec.int_range == NULL ? -1 : 0;
+    return PyTypeNum_ISINTEGER(typenum);
 }
 
 static PyObject *fast_validate_arrayN_unsigned(PyObject *const *args, Py_ssize_t nargs,
@@ -845,26 +838,13 @@ static PyObject *fast_validate_arrayN_unsigned(PyObject *const *args, Py_ssize_t
     if (a[A_DTYPE_OUT] == NULL) {
         a[A_DTYPE_OUT] = spec.int_type;
     }
-    PyObject *range;
-    if (a[A_DTYPE_OUT] == spec.int_type) {
-        range = Py_NewRef(spec.int_range);
+    if (!is_integer_dtype(a[A_DTYPE_OUT])) {
+        RETURN_FALLBACK;
     }
-    else {
-        PyObject *limit = integer_limit(a[A_DTYPE_OUT]);
-        if (limit == NULL) {
-            RETURN_FALLBACK;
-        }
-        range = Py_BuildValue("[iN]", 0, limit);
-        if (range == NULL) {
-            return NULL; /* GCOV_EXCL_LINE */
-        }
-    }
-    a[A_RANGE] = range;
+    /* The cast to the integer dtype declines for a value that it cannot hold */
     a[A_INTEGER] = Py_True;
     a[A_NONNEGATIVE] = Py_True;
-    PyObject *result = array_core(a);
-    Py_DECREF(range);
-    return result;
+    return array_core(a);
 }
 
 static PyObject *fast_validate_array3(PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
@@ -878,8 +858,8 @@ static PyObject *fast_validate_array3(PyObject *const *args, Py_ssize_t nargs, P
         PyErr_Clear();
         RETURN_FALLBACK;
     }
-    /* The keys the flags set: Python decides when the caller passes them too */
-    if (a[A_SHAPE] != NULL || (reshape && a[A_RESHAPE] != NULL) || (broadcast && a[A_BROADCAST] != NULL)) {
+    /* The keys the flags decide: Python accepts the value they set or raises */
+    if (a[A_SHAPE] != NULL || a[A_RESHAPE] != NULL || a[A_BROADCAST] != NULL) {
         RETURN_FALLBACK;
     }
     a[A_SHAPE] = spec.three_shapes[reshape + 2 * broadcast];
@@ -892,27 +872,26 @@ static PyObject *fast_validate_array3(PyObject *const *args, Py_ssize_t nargs, P
     return array_core(a);
 }
 
-static const int DIMENSIONALITY_FIXED[] = {A_SHAPE, A_RESHAPE, A_INTEGER};
+static const int DIMENSIONALITY_FIXED[] = {A_SHAPE, A_RESHAPE, A_BROADCAST, A_INTEGER};
 
-/* A dimensionality alias such as '2D' as its number; NULL for anything else. */
+/* The number of the alias '0D', '1D', '2D' or '3D'; NULL for anything else. */
 static PyObject *dimensionality_alias(PyObject *text)
 {
-    Py_ssize_t length = PyUnicode_GetLength(text);
-    if (length < 1 || length > 2) {
+    if (PyUnicode_GetLength(text) != 2) {
         return NULL;
     }
     Py_UCS4 digit = PyUnicode_ReadChar(text, 0);
-    if (digit < '0' || digit > '9' || (length == 2 && PyUnicode_ReadChar(text, 1) != 'D')) {
+    if (digit < '0' || digit > '3' || PyUnicode_ReadChar(text, 1) != 'D') {
         return NULL;
     }
-    return PyLong_FromLong(digit - '0');
+    return PyLong_FromLong((long)(digit - '0'));
 }
 
 static PyObject *fast_validate_dimensionality(PyObject *const *args, Py_ssize_t nargs,
                                               PyObject *kwnames)
 {
     PyObject *a[F_COUNT];
-    if (bind_family(args, nargs, kwnames, a, 1, 0, DIMENSIONALITY_FIXED, 3) < 0 || scalar_shape(a) < 0) {
+    if (bind_family(args, nargs, kwnames, a, 1, 0, DIMENSIONALITY_FIXED, 4) < 0 || scalar_shape(a) < 0) {
         RETURN_FALLBACK;
     }
     PyObject *number = NULL;

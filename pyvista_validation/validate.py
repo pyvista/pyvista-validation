@@ -13,7 +13,7 @@ A ``validate`` function typically:
 
 from __future__ import annotations
 
-import inspect
+from collections.abc import Mapping
 import itertools
 import math
 import reprlib
@@ -36,10 +36,11 @@ from pyvista_validation._cast_array import _object_array_error
 from pyvista_validation._cast_array import _to_tuple
 from pyvista_validation._cast_array import _tolist
 from pyvista_validation.check import _FLOAT64_EXACT
-from pyvista_validation.check import _bounds_as_given
+from pyvista_validation.check import _dims
 from pyvista_validation.check import _dtype_of
 from pyvista_validation.check import _issubdtype
-from pyvista_validation.check import _range_array
+from pyvista_validation.check import _size
+from pyvista_validation.check import _sizes
 from pyvista_validation.check import check_contains
 from pyvista_validation.check import check_finite
 from pyvista_validation.check import check_integer
@@ -281,24 +282,6 @@ class _BroadcastKwargs(TypedDict, total=False):
     broadcast_to: int | tuple[int, ...] | None
 
 
-class _Broadcast1DKwargs(TypedDict, total=False):
-    """The ``broadcast_to`` option, limited to one-dimensional shapes."""
-
-    broadcast_to: int | tuple[int] | None
-
-
-class _Broadcast2DKwargs(TypedDict, total=False):
-    """The ``broadcast_to`` option, limited to two-dimensional shapes."""
-
-    broadcast_to: tuple[int, int] | None
-
-
-class _Reshape1DKwargs(TypedDict, total=False):
-    """The ``reshape_to`` option, limited to one-dimensional shapes."""
-
-    reshape_to: int | tuple[int] | None
-
-
 class _OutputKwargs(TypedDict, total=False):
     """The options that select the output type."""
 
@@ -361,7 +344,6 @@ class _NumberKwargs(
     _IntegerKwargs,
     _SortedCheckKwargs,
     _NdimKwargs,
-    _BroadcastKwargs,
     total=False,
 ):
     """Keyword arguments ``validate_number`` forwards."""
@@ -372,8 +354,6 @@ class _DataRangeKwargs(
     _NonnegativeKwargs,
     _IntegerKwargs,
     _NdimKwargs,
-    _Reshape1DKwargs,
-    _Broadcast1DKwargs,
     total=False,
 ):
     """Keyword arguments ``validate_data_range`` forwards."""
@@ -385,7 +365,6 @@ class _ArrayNKwargs(
     _IntegerKwargs,
     _SortedCheckKwargs,
     _NdimKwargs,
-    _Broadcast1DKwargs,
     total=False,
 ):
     """Keyword arguments ``validate_arrayN`` forwards."""
@@ -397,7 +376,6 @@ class _ArrayNx3Kwargs(
     _IntegerKwargs,
     _SortedCheckKwargs,
     _NdimKwargs,
-    _Broadcast2DKwargs,
     total=False,
 ):
     """Keyword arguments ``validate_arrayNx3`` forwards."""
@@ -411,7 +389,6 @@ class _ArrayNUnsignedKwargs(
     _CheckKwargs,
     _SortedCheckKwargs,
     _NdimKwargs,
-    _Broadcast1DKwargs,
     total=False,
 ):
     """Keyword arguments ``validate_arrayN_unsigned`` forwards."""
@@ -434,7 +411,6 @@ class _DimensionalityKwargs(
     _IntegerKwargs,
     _SortedCheckKwargs,
     _NdimKwargs,
-    _BroadcastKwargs,
     total=False,
 ):
     """Keyword arguments ``validate_dimensionality`` forwards."""
@@ -748,7 +724,8 @@ def validate_array(
 
         To check for descending order, enforce strict ordering, or to check
         along a different axis, use a ``dict`` with keyword arguments that
-        will be passed to ``check_sorted``.
+        will be passed to ``check_sorted``. An empty ``dict`` is the same as
+        ``True``.
 
     must_be_unique : bool, default: False
         :func:`Check <pyvista_validation.check.check_unique>`
@@ -787,7 +764,8 @@ def validate_array(
         Reshape the output array to a new shape with :func:`np.reshape`.
         The shape should be compatible with the original shape. If an
         integer, then the result will be a 1-D array of that length. One
-        shape dimension can be -1.
+        shape dimension can be -1. A ``ValueError`` is raised for an array
+        subclass that cannot have the shape, such as ``np.matrix``.
 
     broadcast_to : int | tuple[int, ...], optional
         Broadcast the array with :func:`np.broadcast_to` to a
@@ -809,8 +787,9 @@ def validate_array(
         subclass is returned as a base ``np.ndarray`` view of the same data.
 
     copy : bool, default: False
-        If ``True``, a copy of the array is returned. A new array is always
-        made from a sequence, and one may also be made to satisfy ``dtype_out``.
+        If ``True``, the returned array shares no memory with the input. A new
+        array is always made from a sequence, and one may also be made to satisfy
+        ``dtype_out``.
 
     to_list : bool, default: False
         Return the validated array as a ``list`` or nested ``list``. Scalar
@@ -864,19 +843,26 @@ def validate_array(
 
     # Check shape
     if must_have_shape is not None:
+        if type(must_have_shape) not in (int, tuple, list):
+            _dims(must_have_shape, 'must_have_shape')
         check_shape(arr_out, must_have_shape, name=name)
     if must_have_ndim is not None:
+        if type(must_have_ndim) is not int:
+            _sizes(must_have_ndim, 'must_have_ndim')
         check_ndim(arr_out, ndim=must_have_ndim, name=name)
 
     # Do reshape _after_ checking shape to prevent unexpected reshaping
-    if (
-        reshape_to is not None
-        and arr_out.shape != reshape_to
-        and _changes_shape(arr_out.shape, reshape_to)
-    ):
-        arr_out = arr_out.reshape(reshape_to)
-    if broadcast_to is not None and arr_out.shape != broadcast_to:
-        arr_out = np.broadcast_to(arr_out, broadcast_to, subok=True)
+    if reshape_to is not None:
+        reshape_to = _dims(reshape_to, 'reshape_to')
+        if arr_out.shape != reshape_to and _changes_shape(arr_out.shape, reshape_to):
+            arr_out = arr_out.reshape(reshape_to)
+            if type(arr_out) is not np.ndarray and not _has_shape(arr_out, reshape_to):
+                msg = f'{name} of type {type(arr_out)} cannot be reshaped to shape {reshape_to}.'
+                raise ValueError(msg)
+    if broadcast_to is not None:
+        broadcast_to = _dims(broadcast_to, 'broadcast_to')
+        if arr_out.shape != broadcast_to:
+            arr_out = _broadcast(arr_out, broadcast_to, name)
 
     # Check length _after_ reshaping otherwise length may be wrong
     if (
@@ -884,6 +870,12 @@ def validate_array(
         or must_have_min_length is not None
         or must_have_max_length is not None
     ):
+        if must_have_length is not None and type(must_have_length) is not int:
+            _sizes(must_have_length, 'must_have_length')
+        if must_have_min_length is not None and type(must_have_min_length) is not int:
+            _size(must_have_min_length, 'must_have_min_length')
+        if must_have_max_length is not None and type(must_have_max_length) is not int:
+            _size(must_have_max_length, 'must_have_max_length')
         check_length(
             arr_out,
             exact_length=must_have_length,
@@ -923,11 +915,17 @@ def validate_array(
             strict_upper=strict_upper_bound,
             name=name,
         )
-    if must_be_sorted:
-        if isinstance(must_be_sorted, bool):
-            check_sorted(arr_out, name=name)
-        else:
+    if must_be_sorted is not None and must_be_sorted is not False:  # type: ignore[redundant-expr]
+        if isinstance(must_be_sorted, Mapping):
             check_sorted(arr_out, **must_be_sorted, name=name)
+        elif not isinstance(must_be_sorted, (bool, np.bool_)):
+            msg = (  # type: ignore[unreachable]
+                'must_be_sorted must be a bool or a dict of keyword arguments for check_sorted. '
+                f'Got {type(must_be_sorted)} instead.'
+            )
+            raise TypeError(msg)
+        elif must_be_sorted:
+            check_sorted(arr_out, name=name)
     if must_be_unique:
         check_unique(arr_out, name=name)
 
@@ -1550,6 +1548,8 @@ def validate_number(
 
     **kwargs : dict, optional
         Additional keyword arguments passed to :func:`~validate_array`.
+        ``reshape_to`` and ``broadcast_to`` cannot be set, since this function
+        fixes the shape of its result.
 
     Returns
     -------
@@ -1583,15 +1583,11 @@ def validate_number(
     kwargs.setdefault('name', 'Number')
     kwargs.setdefault('to_list', True)
     kwargs.setdefault('must_be_finite', True)
-
-    shape: _ShapeLike | list[_ShapeLike]
+    fixed = cast('dict[str, object]', kwargs)
     if reshape:
-        shape = [(), (1,)]
-        _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'reshape_to', ())
+        _fix_shape(fixed, [(), (1,)], reshape_to=())
     else:
-        shape = ()
-    _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_have_shape', shape)
-
+        _fix_shape(fixed, ())
     return cast('_NumberOut', validate_array(num, **kwargs))
 
 
@@ -1679,6 +1675,8 @@ def validate_data_range(
 
     **kwargs : dict, optional
         Additional keyword arguments passed to :func:`~validate_array`.
+        ``reshape_to`` and ``broadcast_to`` cannot be set, since this function
+        fixes the shape of its result.
 
     Returns
     -------
@@ -1705,8 +1703,9 @@ def validate_data_range(
 
     """
     kwargs.setdefault('name', 'Data Range')
-    _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_have_shape', 2)
-    _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_be_sorted', True)
+    fixed = cast('dict[str, object]', kwargs)
+    _fix_shape(fixed, 2)
+    _set_default_kwarg_mandatory(fixed, 'must_be_sorted', True)
     if not kwargs.get('to_list'):
         kwargs.setdefault('to_tuple', True)
     return cast('_DataRangeAnyOut', _validate_any(rng, **kwargs))
@@ -1804,6 +1803,8 @@ def validate_arrayNx3(  # noqa: N802
 
     **kwargs : dict, optional
         Additional keyword arguments passed to :func:`~validate_array`.
+        ``reshape_to`` and ``broadcast_to`` cannot be set, since this function
+        fixes the shape of its result.
 
     Returns
     -------
@@ -1839,13 +1840,11 @@ def validate_arrayNx3(  # noqa: N802
            [4, 5, 6]])
 
     """
-    shape: _ShapeLike | list[_ShapeLike]
+    fixed = cast('dict[str, object]', kwargs)
     if reshape:
-        shape = [3, (-1, 3)]
-        _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'reshape_to', (-1, 3))
+        _fix_shape(fixed, [3, (-1, 3)], reshape_to=(-1, 3))
     else:
-        shape = (-1, 3)
-    _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_have_shape', shape)
+        _fix_shape(fixed, (-1, 3))
 
     return cast('_ArrayNx3AnyOut', _validate_any(arr, **kwargs))
 
@@ -1949,6 +1948,8 @@ def validate_arrayN(  # noqa: N802
 
     **kwargs : dict, optional
         Additional keyword arguments passed to :func:`~validate_array`.
+        ``reshape_to`` and ``broadcast_to`` cannot be set, since this function
+        fixes the shape of its result.
 
     Returns
     -------
@@ -1988,13 +1989,11 @@ def validate_arrayN(  # noqa: N802
     array([1, 2, 3])
 
     """
-    shape: _ShapeLike | list[_ShapeLike]
+    fixed = cast('dict[str, object]', kwargs)
     if reshape:
-        shape = [(), (-1), (1, -1)]
-        _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'reshape_to', (-1))
+        _fix_shape(fixed, _ARRAY_N_SHAPES, reshape_to=-1)
     else:
-        shape = -1
-    _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_have_shape', shape)
+        _fix_shape(fixed, -1)
     return cast('_ArrayNAnyOut', _validate_any(arr, **kwargs))
 
 
@@ -2022,7 +2021,7 @@ def validate_arrayN_unsigned(  # noqa: N802
     * have shape ``(N,)`` or can be reshaped to ``(N,)``
     * are integer-like
     * are non-negative
-    * can be represented by the output data type
+    * can be represented by the output data type, whatever ``must_be_in_range`` allows
 
     The returned array is formatted so that its values:
 
@@ -2042,6 +2041,8 @@ def validate_arrayN_unsigned(  # noqa: N802
 
     **kwargs : dict, optional
         Additional keyword arguments passed to :func:`~validate_array`.
+        ``reshape_to`` and ``broadcast_to`` cannot be set, since this function
+        fixes the shape of its result.
 
     Returns
     -------
@@ -2091,20 +2092,25 @@ def validate_arrayN_unsigned(  # noqa: N802
     # Set default dtype out but allow overriding as long as the dtype
     # is also integral
     dtype_out = kwargs.setdefault('dtype_out', int)
-    if dtype_out is not int:
-        check_subdtype(cast('_DTypeLike', dtype_out), np.integer)
-
-    _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_be_integer', True)
-    _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_be_nonnegative', True)
-
-    # Report a value above what the output dtype can hold as a range error
-    limit = cast('_Limits', _integer_limits(cast('_DTypeLike', dtype_out)))[1]
-    user_range = kwargs.get('must_be_in_range')
-    given = [0, limit] if user_range is None else user_range
-    lower, upper = _bounds_as_given(given, _range_array(given))
-    kwargs['must_be_in_range'] = cast('VectorLikeFloat', [lower, min(upper, limit)])
-
-    return cast('_ArrayNUnsignedOut', validate_arrayN(arr, reshape=reshape, **kwargs))
+    limits = None if dtype_out is None else _integer_limits(dtype_out)
+    if dtype_out is None or limits is None:
+        msg = f'dtype_out must be an integer dtype. Got {reprlib.repr(dtype_out)} instead.'
+        raise TypeError(msg)
+    fixed = cast('dict[str, object]', kwargs)
+    _set_default_kwarg_mandatory(fixed, 'must_be_integer', True)
+    _set_default_kwarg_mandatory(fixed, 'must_be_nonnegative', True)
+    if reshape:
+        _fix_shape(fixed, _ARRAY_N_SHAPES, reshape_to=-1)
+    else:
+        _fix_shape(fixed, -1)
+    name = kwargs.get('name', 'Array')
+    if _is_huge_int(arr) and cast('int', arr) > 0:
+        _check_within(0, cast('int', arr), limits, dtype_out, name)
+    out = cast('_ArrayNUnsignedOut', _validate_any(arr, **kwargs))
+    # A list or tuple of the builtin int is not cast, so it can hold more than the dtype does
+    if dtype_out is int and not isinstance(out, np.ndarray) and out:
+        _check_within(0, max(out), limits, dtype_out, name)
+    return out
 
 
 # fmt: off
@@ -2207,6 +2213,8 @@ def validate_array3(
 
     **kwargs : dict, optional
         Additional keyword arguments passed to :func:`~validate_array`.
+        ``reshape_to`` and ``broadcast_to`` cannot be set, since this function
+        fixes the shape of its result.
 
     Returns
     -------
@@ -2253,27 +2261,75 @@ def validate_array3(
     if reshape:
         shape.append((1, 3))
         shape.append((3, 1))
-        _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'reshape_to', (-1))
     if broadcast:
         shape.append(())  # allow 0D scalars
         shape.append((1,))  # 1D 1-element vectors
-        _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'broadcast_to', (3,))
-    _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_have_shape', shape)
+    _fix_shape(
+        cast('dict[str, object]', kwargs),
+        shape,
+        reshape_to=-1 if reshape else None,
+        broadcast_to=(3,) if broadcast else None,
+    )
 
     return cast('_Array3AnyOut', _validate_any(arr, **kwargs))
 
 
-def _set_default_kwarg_mandatory(kwargs: dict[str, object], key: str, default: object) -> None:
-    """Set a kwarg and raise ValueError if not set to its default value."""
+# The shapes ``validate_arrayN`` reshapes to one dimension.
+_ARRAY_N_SHAPES: list[_ShapeLike] = [(), -1, (1, -1)]
+
+
+def _fix_shape(
+    kwargs: dict[str, object],
+    must_have_shape: _ShapeLike | list[_ShapeLike],
+    /,
+    *,
+    reshape_to: int | tuple[int, ...] | None = None,
+    broadcast_to: int | tuple[int, ...] | None = None,
+) -> None:
+    """Set the kwargs that decide the shape of a result, or raise if one has another value."""
+    if 'reshape_to' in kwargs:
+        _set_default_kwarg_mandatory(kwargs, 'reshape_to', reshape_to, depth=2)
+    elif reshape_to is not None:
+        kwargs['reshape_to'] = reshape_to
+    if 'broadcast_to' in kwargs:
+        _set_default_kwarg_mandatory(kwargs, 'broadcast_to', broadcast_to, depth=2)
+    elif broadcast_to is not None:
+        kwargs['broadcast_to'] = broadcast_to
+    if 'must_have_shape' in kwargs:
+        _set_default_kwarg_mandatory(kwargs, 'must_have_shape', must_have_shape, depth=2)
+    else:
+        kwargs['must_have_shape'] = must_have_shape
+
+
+def _set_default_kwarg_mandatory(
+    kwargs: dict[str, object], key: str, default: object, /, *, depth: int = 1
+) -> None:
+    """Set a kwarg and raise ValueError, naming the caller, if not set to its default value."""
     val = kwargs.pop(key, default)
-    if val != default:
-        calling_fname = inspect.stack()[1].function
+    if val is not default and not _same_option(val, default):
+        calling_fname = sys._getframe(depth).f_code.co_name
         msg = (
             f"Parameter '{key}' cannot be set for function `{calling_fname}`.\n"
             f'Its value is automatically set to `{default}`.'
         )
         raise ValueError(msg)
     kwargs[key] = default
+
+
+def _same_option(value: object, fixed: object, /) -> bool:
+    """Return whether an option of any type has the value fixed for it."""
+    if isinstance(value, (np.ndarray, np.generic)):
+        items = fixed if isinstance(fixed, tuple) else (fixed,)
+        return cast('list[object]', value.ravel().tolist()) == list(items)
+    try:
+        return bool(value == fixed)
+    except ValueError:
+        # A container of arrays has no single answer
+        return False
+
+
+# The number each dimensionality alias stands for.
+_DIMENSIONALITY_ALIASES = {'0D': 0, '1D': 1, '2D': 2, '3D': 3}
 
 
 # fmt: off
@@ -2322,6 +2378,8 @@ def validate_dimensionality(
 
     **kwargs : dict, optional
         Additional keyword arguments passed to :func:`~validate_array`.
+        ``reshape_to`` and ``broadcast_to`` cannot be set, since this function
+        fixes the shape of its result.
 
     Returns
     -------
@@ -2347,33 +2405,58 @@ def validate_dimensionality(
     kwargs.setdefault('must_be_finite', True)
     kwargs.setdefault('must_be_in_range', [0, 3])
     kwargs.setdefault('dtype_out', int)
-    _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_be_integer', True)
+    fixed = cast('dict[str, object]', kwargs)
+    _set_default_kwarg_mandatory(fixed, 'must_be_integer', True)
 
     as_array = _asarray_any(dimensionality)
     if as_array.dtype.kind == 'U':
-        # An alias such as '2D' is its number without the suffix
         try:
-            as_array = np.char.replace(as_array.astype(np.str_), 'D', '').astype(np.int64)
-        except ValueError:
+            aliases = cast('list[str]', as_array.ravel().tolist())
+            numbers = [_DIMENSIONALITY_ALIASES[alias] for alias in aliases]
+        except KeyError:
             msg = (
                 f'`{dimensionality}` is not a valid dimensionality.'
                 ' Use one of [0, 1, 2, 3, "0D", "1D", "2D", "3D"].'
             )
             raise ValueError(msg) from None
-
-    shape: _ShapeLike | list[_ShapeLike]
+        as_array = np.empty(as_array.shape, np.int64)
+        as_array.flat = numbers
     if reshape:
-        shape = [(), (1,)]
-        _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'reshape_to', ())
+        _fix_shape(fixed, [(), (1,)], reshape_to=())
     else:
-        shape = ()
-    _set_default_kwarg_mandatory(cast('dict[str, object]', kwargs), 'must_have_shape', shape)
+        _fix_shape(fixed, ())
 
     # A huge integer is validated as the number it is, not as the object array it becomes
     value = dimensionality if _is_huge_int(dimensionality) else as_array
     return cast(
         '_DimensionalityOut', validate_array(cast('npt.NDArray[_Scalar]', value), **kwargs)
     )
+
+
+def _has_shape(array: npt.NDArray[np.generic[object]], shape: int | tuple[int, ...], /) -> bool:
+    """Return whether an array has a shape, with -1 standing for any size."""
+    dims = (shape,) if isinstance(shape, int) else shape
+    return array.ndim == len(dims) and all(
+        dim in (-1, size) for dim, size in zip(dims, array.shape, strict=True)
+    )
+
+
+def _broadcast(
+    array: npt.NDArray[_AnyScalar], shape: int | tuple[int, ...], name: str, /
+) -> npt.NDArray[_AnyScalar]:
+    """Broadcast an array to a shape, raising if a subclass cannot have it."""
+    if type(array) is np.ndarray:
+        return np.broadcast_to(array, shape)
+    try:
+        out = np.broadcast_to(array, shape, subok=True)
+    except ValueError:
+        # The error is NumPy's own unless only the subclass rejects the shape
+        np.broadcast_to(array, shape)
+        out = None
+    if out is None or not _has_shape(out, shape):
+        msg = f'{name} of type {type(array)} cannot be broadcast to shape {shape}.'
+        raise ValueError(msg)
+    return out
 
 
 def _changes_shape(shape: tuple[int, ...], reshape_to: object, /) -> bool:
@@ -2447,15 +2530,21 @@ def _check_integer_fits(
     /,
 ) -> None:
     """Raise if a real array holds NaN or a value beyond the limits of an integer ``dtype``."""
-    lowest, highest = limits
     low, high = _span(array)
-    # Anything strictly inside the next integers is within range
-    if lowest - 1 < low <= high < highest + 1:
-        return
     if math.isnan(low):
         msg = f'{name} values must not be NaN to have dtype {_dtype_of(dtype).name}.'
         raise ValueError(msg)
-    # A float above -1 truncates to 0, which an unsigned dtype holds
+    _check_within(low, high, limits, dtype, name)
+
+
+def _check_within(
+    low: float, high: float, limits: _Limits, dtype: _DTypeLike, name: str, /
+) -> None:
+    """Raise if the smallest or largest value is beyond the limits of an integer ``dtype``."""
+    lowest, highest = limits
+    # Anything strictly inside the next integers truncates to one within range
+    if lowest - 1 < low <= high < highest + 1:
+        return
     limit = (
         f'greater than or equal to {lowest}'
         if low <= lowest - 1

@@ -189,8 +189,9 @@ def _cast_to_numpy(
         The data-type of the returned array.
 
     copy : bool, default: False
-        If ``True``, a copy of the array is returned. A new array is always
-        made from a sequence, and one may also be made to satisfy ``dtype``.
+        If ``True``, the returned array shares no memory with the input. A new
+        array is always made from a sequence, and one may also be made to satisfy
+        ``dtype``.
 
     must_be_real : bool, default: True
         Raise a ``TypeError`` if the array does not have real numbers, that is
@@ -213,21 +214,32 @@ def _cast_to_numpy(
     """
     try:
         out = _asarray(arr, dtype=dtype, as_any=as_any)
-        # A base-class view of a subclass still shares its memory
-        if copy and isinstance(arr, np.ndarray) and np.may_share_memory(out, arr):
-            out = out.copy()
+        if copy:
+            if isinstance(arr, np.ndarray):
+                # A base-class view of a subclass still shares its memory
+                if np.may_share_memory(out, arr):
+                    out = out.copy()
+            elif type(arr) not in _NEW_ARRAY_TYPES and (
+                not isinstance(arr, np.generic) or isinstance(arr, np.void)
+            ):
+                # A structured scalar is a view of the array it comes from
+                out = out.copy()
     except ValueError as e:
         msg = f'Input cannot be cast as {np.ndarray}.'
         raise ValueError(msg) from e
     if _is_huge_int(arr) and out.dtype.kind == 'O':
         as_float = _float_array(cast('int', arr))
         out = out if as_float is None else as_float
-    if must_be_real and not issubclass(out.dtype.type, (np.floating, np.integer)):
+    if must_be_real and out.dtype.kind not in 'iuf':
         msg = f'Array must have real numbers. Got dtype {out.dtype.type}'
         raise TypeError(msg)
     if out.dtype.kind == 'O':
         raise _object_array_error(arr)
     return out
+
+
+# The types NumPy always makes a new array from, so one never shares memory with its input.
+_NEW_ARRAY_TYPES = frozenset({list, tuple, range, bool, int, float, complex, str, bytes})
 
 
 def _object_array_error(arr: object, /) -> TypeError:
