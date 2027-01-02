@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 from fractions import Fraction
+import gc
 import importlib.util
 import itertools
 import math
@@ -12,11 +14,13 @@ import struct
 import subprocess
 import sys
 import types
+import typing
 from typing import NamedTuple
 from typing import Optional
 from typing import Union
 from typing import get_args
 import warnings
+import weakref
 
 import numpy as np
 import pytest
@@ -58,6 +62,10 @@ from pyvista_validation import validate_transform4x4
 from pyvista_validation._cast_array import _cast_to_list
 from pyvista_validation._cast_array import _cast_to_numpy
 from pyvista_validation._cast_array import _cast_to_tuple
+from pyvista_validation._messages import _bound_text
+from pyvista_validation._messages import _got_first
+from pyvista_validation._messages import _one_of
+from pyvista_validation._messages import _shape_text
 from pyvista_validation.check import _MIN_SIZE_TO_TEST_ORDER
 from pyvista_validation.check import _is_floating
 from pyvista_validation.check import _is_integer
@@ -67,6 +75,7 @@ from pyvista_validation.check import _validate_shape_value
 from pyvista_validation.validate import _SAME_VALUE
 from pyvista_validation.validate import _array_from_vtkmatrix
 from pyvista_validation.validate import _set_default_kwarg_mandatory
+from pyvista_validation.validate import _shape_option_error
 
 try:
     from vtkmodules.vtkCommonMath import vtkMatrix3x3
@@ -127,7 +136,7 @@ def test_validate_transform4x4(transform_like):
 
 
 def test_validate_transform4x4_raises():
-    with pytest.raises(ValueError, match=re.escape('Shape must be one of [(3, 3), (4, 4)].')):
+    with pytest.raises(ValueError, match=re.escape('must have shape (3, 3) or (4, 4).')):
         validate_transform4x4(np.array([1, 2, 3]))
     with pytest.raises(TypeError, match='Input transform must be one of'):
         validate_transform4x4('abc')
@@ -150,7 +159,7 @@ def test_validate_transform3x3(transform_like):
 
 
 def test_validate_transform3x3_raises():
-    match = 'Transform has shape (3,) which is not allowed. Shape must be (3, 3).'
+    match = 'Transform must have shape (3, 3). Got shape (3,) instead.'
     with pytest.raises(ValueError, match=re.escape(match)):
         validate_transform3x3(np.array([1, 2, 3]))
     match = (
@@ -171,12 +180,14 @@ def test_check_subdtype():
     check_subdtype(np.array([1.0, 2, 3]), float)
     check_subdtype(np.array([1.0, 2, 3], dtype='uint8'), 'uint8')
     check_subdtype(np.array([1.0, 2, 3]), ('uint8', float))
-    match = "Input has incorrect dtype of 'int32'. The dtype must be a subtype of <class 'float'>."
+    match = (
+        "Input must have a dtype that is a subtype of <class 'float'>. Got dtype int32 instead."
+    )
     with pytest.raises(TypeError, match=match):
         check_subdtype(np.array([1, 2, 3]).astype('int32'), float)
     match = (
-        "Input has incorrect dtype of 'complex128'. The dtype must be a subtype of at least "
-        "one of \n(<class 'numpy.integer'>, <class 'numpy.floating'>)."
+        "Input must have a dtype that is a subtype of <class 'numpy.integer'> or "
+        "<class 'numpy.floating'>. Got dtype complex128 instead."
     )
     with pytest.raises(TypeError, match=re.escape(match)):
         check_subdtype(np.array([1 + 1j, 2, 3]), (np.integer, np.floating))
@@ -256,11 +267,11 @@ def test_check_shape():
     check_shape((1, 2, 3), [-1])
     check_shape((1, 2, 3), -1)
 
-    match = 'Input has shape (3,) which is not allowed. Shape must be 0.'
+    match = 'Input must have shape (0,). Got shape (3,) instead.'
     with pytest.raises(ValueError, match=re.escape(match)):
         check_shape((1, 2, 3), 0, name='Input')
 
-    match = 'Array has shape (3,) which is not allowed. Shape must be one of [(), (4, 5)].'
+    match = 'Array must have shape () or (4, 5). Got shape (3,) instead.'
     with pytest.raises(ValueError, match=re.escape(match)):
         check_shape((1, 2, 3), [(), (4, 5)])
 
@@ -271,11 +282,11 @@ def test_check_ndim():
     check_ndim((1, 2, 3), range(2))
     check_ndim([[1, 2, 3]], (0, 2))
 
-    match = 'Input has the incorrect number of dimensions. Got 1, expected 0.'
+    match = 'Input must have 0 dimensions. Got 1 instead.'
     with pytest.raises(ValueError, match=re.escape(match)):
         check_ndim((1, 2, 3), 0, name='Input')
 
-    match = 'Array has the incorrect number of dimensions. Got 1, expected one of [4, 5].'
+    match = 'Array must have 4 or 5 dimensions. Got 1 instead.'
     with pytest.raises(ValueError, match=re.escape(match)):
         check_ndim((1, 2, 3), [4, 5])
 
@@ -299,10 +310,7 @@ def test_validate_shape_value():
     shape = _validate_shape_value((-1, 2, -1))
     assert shape == (-1, 2, -1)
 
-    match = (
-        "Shape must be an instance of any type (<class 'int'>, <class 'tuple'>). "
-        "Got <class 'float'> instead."
-    )
+    match = 'Shape must be an integer or a tuple of integers. Got 1.0 instead.'
     with pytest.raises(TypeError, match=re.escape(match)):
         _validate_shape_value(1.0)
 
@@ -310,7 +318,7 @@ def test_validate_shape_value():
     with pytest.raises(ValueError, match=match):
         _validate_shape_value(-2)
 
-    match = "All items of Shape must be an instance of <class 'int'>. Got <class 'tuple'> instead."
+    match = 'Shape must be an integer or a tuple of integers. Got '
     with pytest.raises(TypeError, match=match):
         _validate_shape_value(((1, 2), (3, 4)))
 
@@ -322,7 +330,7 @@ def test_validate_arrayNx3(reshape):  # noqa: N802
     assert np.array_equal(arr, [[1, 2, 3]])
 
     if not reshape:
-        match = 'Array has shape (3,) which is not allowed. Shape must be (-1, 3).'
+        match = 'Array must have shape (N, 3). Got shape (3,) instead.'
         with pytest.raises(ValueError, match=re.escape(match)):
             validate_arrayNx3((1, 2, 3), reshape=False)
 
@@ -335,7 +343,7 @@ def test_validate_arrayNx3(reshape):  # noqa: N802
     )
     with pytest.raises(ValueError, match=re.escape(match)):
         validate_arrayNx3((1, 2, 3), must_have_shape=1)
-    match = 'Array has shape () which is not allowed. Shape must be one of [3, (-1, 3)].'
+    match = 'Array must have shape (3,) or (N, 3). Got shape () instead.'
     with pytest.raises(ValueError, match=re.escape(match)):
         validate_arrayNx3(0)
     with pytest.raises(ValueError, match='_input'):
@@ -355,11 +363,11 @@ def test_validate_arrayN(reshape):  # noqa: N802
     assert np.array_equal(arr, [1, 2, 3])
 
     if not reshape:
-        match = 'Array has shape () which is not allowed. Shape must be -1.'
+        match = 'Array must have shape (N,). Got shape () instead.'
         with pytest.raises(ValueError, match=re.escape(match)):
             validate_arrayN(0, reshape=False)
 
-        match = 'Array has shape (1, 3) which is not allowed. Shape must be -1.'
+        match = 'Array must have shape (N,). Got shape (1, 3) instead.'
         with pytest.raises(ValueError, match=re.escape(match)):
             validate_arrayN([[1, 2, 3]], reshape=False)
 
@@ -373,7 +381,7 @@ def test_validate_arrayN(reshape):  # noqa: N802
     with pytest.raises(ValueError, match=re.escape(match)):
         validate_arrayN((1, 2, 3), must_have_shape=1)
 
-    match = 'Array has shape (2, 2) which is not allowed. Shape must be one of [(), -1, (1, -1)].'
+    match = 'Array must have shape (), (N,) or (1, N). Got shape (2, 2) instead.'
     with pytest.raises(ValueError, match=re.escape(match)):
         validate_arrayN(((1, 2), (3, 4)))
     with pytest.raises(ValueError, match='_input'):
@@ -390,7 +398,7 @@ def test_validate_arrayN_unsigned():  # noqa: N802
     arr = validate_arrayN_unsigned(0.0, dtype_out='uint8')
     assert arr.dtype.type is np.uint8
 
-    with pytest.raises(ValueError, match=r'Shape must be -1.'):
+    with pytest.raises(ValueError, match=re.escape('must have shape (N,).')):
         validate_arrayN_unsigned(0.0, reshape=False)
 
     match = '_input values must all be greater than or equal to 0.'
@@ -416,17 +424,17 @@ def test_validate_array3(reshape):
 
     if not reshape:
         # test check fails with 2D input and no reshape
-        match = 'Array has shape (1, 3) which is not allowed. Shape must be (3,).'
+        match = 'Array must have shape (3,). Got shape (1, 3) instead.'
         with pytest.raises(ValueError, match=re.escape(match)):
             validate_array3([[1, 2, 3]], reshape=reshape)
 
         # test correct shape with broadcast and no reshape
-        match = 'Shape must be one of [(3,), (), (1,)].'
+        match = 'must have shape (3,), () or (1,).'
         with pytest.raises(ValueError, match=re.escape(match)):
             validate_array3((1, 2, 3, 4, 5, 6), reshape=reshape, broadcast=True)
     else:
         # test error match shows correct shape with broadcast and with reshape
-        match = 'Shape must be one of [(3,), (1, 3), (3, 1), (), (1,)]'
+        match = 'must have shape (3,), (1, 3), (3, 1), () or (1,)'
         with pytest.raises(ValueError, match=re.escape(match)):
             validate_array3((1, 2, 3, 4, 5, 6), reshape=reshape, broadcast=True)
 
@@ -494,13 +502,13 @@ def test_check_length_rejects_a_non_integer_exact_length():
 
 
 def test_check_length_rejects_a_wrong_exact_length():
-    match = '_input must have a length equal to any of: 1. Got length 2 instead.'
+    match = '_input must have a length equal to 1. Got length 2 instead.'
     with pytest.raises(ValueError, match=match):
         check_length((1, 2), exact_length=1, name='_input')
 
 
 def test_check_length_rejects_when_no_exact_length_matches():
-    match = '_input must have a length equal to any of: [3, 4]. Got length 2 instead.'
+    match = '_input must have a length equal to 3 or 4. Got length 2 instead.'
     with pytest.raises(ValueError, match=re.escape(match)):
         check_length((1, 2), exact_length=[3, 4], name='_input')
 
@@ -518,13 +526,13 @@ def test_check_length_rejects_a_too_short_container():
 
 
 def test_check_length_rejects_a_min_above_the_max():
-    match = 'Range with 2 elements must be sorted in ascending order. Got:\n    array([4, 2])'
+    match = 'min_length=4 and max_length=2 cannot both be met.'
     with pytest.raises(ValueError, match=re.escape(match)):
         check_length((1, 2, 3), min_length=4, max_length=2)
 
 
 def test_check_length_rejects_a_multidimensional_array_when_1d_required():
-    with pytest.raises(ValueError, match=re.escape('Shape must be -1.')):
+    with pytest.raises(ValueError, match=re.escape('must have shape (N,).')):
         check_length(((1, 2), (3, 4)), must_be_1d=True)
 
 
@@ -765,7 +773,7 @@ def test_check_instance_rejects_a_list_of_types():
 
 
 def test_check_instance_rejects_a_non_string_name():
-    match = "Name must be a string, got <class 'int'> instead."
+    match = "Name must be a string. Got <class 'int'> instead."
     with pytest.raises(TypeError, match=match):
         check_instance(0, int, name=0)
 
@@ -801,9 +809,9 @@ def test_check_type_accepts_any_of_several_types(classinfo):
 @pytest.mark.parametrize('classinfo', [(int, float), int | float])
 @pytest.mark.parametrize('name', ['_input', '_object'])
 def test_check_type_rejects_when_no_type_matches(classinfo, name):
-    with pytest.raises(TypeError, match='Object must have one of the following types'):
+    with pytest.raises(TypeError, match=r'Object must have type .* or '):
         check_type('0', classinfo)
-    with pytest.raises(TypeError, match=f'{name} must have one of the following types'):
+    with pytest.raises(TypeError, match=f'{name} must have type .* or '):
         check_type('0', classinfo, name=name)
 
 
@@ -821,7 +829,7 @@ def test_check_string():
     match = "Object must be an instance of <class 'str'>. Got <class 'int'> instead."
     with pytest.raises(TypeError, match=match):
         check_string(0)
-    match = "Name must be a string, got <class 'float'> instead."
+    match = "Name must be a string. Got <class 'float'> instead."
     with pytest.raises(TypeError, match=match):
         check_string('abc', name=0.0)
 
@@ -880,7 +888,8 @@ def test_check_integer():
     check_integer(1)
     check_integer([2, 3.0])
     match = (
-        "has incorrect dtype of 'float64'. The dtype must be a subtype of <class 'numpy.integer'>."
+        "must have a dtype that is a subtype of <class 'numpy.integer'>. "
+        'Got dtype float64 instead.'
     )
     with pytest.raises(TypeError, match=match):
         check_integer([2, 3.0], strict=True)
@@ -1037,10 +1046,10 @@ def test_check_number():
 
 def test_check_contains():
     check_contains(['foo', 'bar'], must_contain='foo')
-    match = "Input 'foo' is not valid. Input must be one of: \n\t['cat', 'bar']"
+    match = "Input must be 'cat' or 'bar'. Got 'foo' instead."
     with pytest.raises(ValueError, match=re.escape(match)):
         check_contains(['cat', 'bar'], must_contain='foo')
-    match = "_input '5' is not valid. _input must be in: \n\trange(0, 4)"
+    match = '_input must be in range(0, 4). Got 5 instead.'
     with pytest.raises(ValueError, match=re.escape(match)):
         check_contains(range(4), must_contain=5, name='_input')
 
@@ -1251,10 +1260,10 @@ def test_cast_to_numpy_must_be_real():
     _ = _cast_to_numpy([0, 1], must_be_real=True)
     _ = _cast_to_numpy('abc', must_be_real=False)
 
-    match = "Array must have real numbers. Got dtype <class 'numpy.complex128'>"
+    match = 'Array must have real numbers. Got dtype complex128 instead.'
     with pytest.raises(TypeError, match=match):
         _ = _cast_to_numpy([0, 1 + 1j], must_be_real=True)
-    match = "Array must have real numbers. Got dtype <class 'numpy.str_'>"
+    match = 'Array must have real numbers. Got dtype str instead.'
     with pytest.raises(TypeError, match=match):
         _ = _cast_to_numpy('abc', must_be_real=True)
 
@@ -1309,18 +1318,15 @@ def test_validate_dimensionality(dimensionality, reshape, expected_dimensionalit
 @pytest.mark.parametrize(
     ('dimensionality', 'message'),
     [
-        (-1, 'Dimensionality values must all be greater than or equal to 0.'),
-        (5, 'Dimensionality values must all be less than or equal to 3.'),
+        (-1, "Dimensionality must be 0, 1, 2, 3, '0D', '1D', '2D' or '3D'. Got -1 instead."),
+        (5, "Dimensionality must be 0, 1, 2, 3, '0D', '1D', '2D' or '3D'. Got 5 instead."),
         (
             [1, 1],
-            'Dimensionality has shape (2,) which is not allowed. Shape must be one of [(), (1,)].',
+            'Dimensionality must have shape () or (1,). Got shape (2,) instead.',
         ),
         (
             'invalid',
-            (
-                '`invalid` is not a valid dimensionality. '
-                'Use one of [0, 1, 2, 3, "0D", "1D", "2D", "3D"].'
-            ),
+            "Dimensionality must be 0, 1, 2, 3, '0D', '1D', '2D' or '3D'. Got 'invalid' instead.",
         ),
     ],
 )
@@ -1483,7 +1489,7 @@ def test_check_shape_accepts_any_of_several_shapes():
 
 
 def test_check_shape_rejects_when_no_shape_matches():
-    with pytest.raises(ValueError, match='Shape must be one of'):
+    with pytest.raises(ValueError, match=r'must have shape .* or '):
         check_shape([1, 2], [(1,), (3,)])
 
 
@@ -1494,7 +1500,7 @@ def test_check_ndim_accepts_any_of_several_dimensions():
 @pytest.mark.parametrize('array', [1, [1], [[1]]], ids=['0d', '1d', '2d'])
 def test_check_ndim_rejects_a_wrong_number_of_dimensions(array):
     ndim = np.array(array).ndim
-    match = f'Array has the incorrect number of dimensions. Got {ndim}, expected {ndim + 1}.'
+    match = f'Array must have {ndim + 1} dimension{"s" * (ndim > 0)}. Got {ndim} instead.'
     with pytest.raises(ValueError, match=re.escape(match)):
         check_ndim(array, ndim + 1)
 
@@ -1597,7 +1603,7 @@ def test_validate_array_every_constraint_error_starts_with_the_name(kwargs, inva
 
 
 def test_validate_array_shape_is_checked_before_reshaping():
-    match = 'Array has shape (3,) which is not allowed. Shape must be (3, 1).'
+    match = 'Array must have shape (3, 1). Got shape (3,) instead.'
     with pytest.raises(ValueError, match=re.escape(match)):
         validate_array([1, 2, 3], must_have_shape=(3, 1), reshape_to=(3, 1))
     assert validate_array([1, 2, 3], must_have_shape=3, reshape_to=(3, 1)).shape == (3, 1)
@@ -1641,13 +1647,13 @@ def test_validate_array_rejects_an_incompatible_new_shape(kwargs):
 def test_validate_array_accepts_any_of_several_dtypes():
     validate_array([1, 2], must_have_dtype=[np.floating, np.integer])
     validate_array([1.5], must_have_dtype='float64')
-    with pytest.raises(TypeError, match='must be a subtype of at least one of'):
+    with pytest.raises(TypeError, match=r'subtype of .* or '):
         validate_array([1, 2], must_have_dtype=[np.floating, np.bool_])
 
 
 def test_validate_array_accepts_any_of_several_ndims():
     validate_array([1], must_have_ndim=[1, 2])
-    with pytest.raises(ValueError, match=re.escape('Got 1, expected one of [0, 2].')):
+    with pytest.raises(ValueError, match=re.escape('must have 0 or 2 dimensions. Got 1 instead.')):
         validate_array([1], must_have_ndim=[0, 2])
 
 
@@ -1660,7 +1666,7 @@ def test_validate_array_strict_bounds_exclude_the_range_endpoints():
 
 
 def test_validate_array_rejects_an_unsorted_range():
-    with pytest.raises(ValueError, match='Range with 2 elements must be sorted'):
+    with pytest.raises(ValueError, match='must_be_in_range with 2 elements must be sorted'):
         validate_array([1], must_be_in_range=[1, 0])
 
 
@@ -1692,7 +1698,9 @@ def test_validate_array_nested_output_keeps_the_shape():
 
 
 def test_validate_array_min_length_above_max_length_is_an_error():
-    with pytest.raises(ValueError, match='Range with 2 elements must be sorted'):
+    with pytest.raises(
+        ValueError, match='min_length=2 and must_have_max_length=1 cannot both be met'
+    ):
         validate_array([1], must_have_min_length=2, must_have_max_length=1)
 
 
@@ -1735,12 +1743,12 @@ def test_validate_number_rejects_non_finite_values_by_default():
 
 @pytest.mark.parametrize('num', [[[1]], [1, 2], np.ones((1, 1))], ids=['nested', 'two', '1x1'])
 def test_validate_number_rejects_more_than_a_single_reshapeable_element(num):
-    with pytest.raises(ValueError, match=re.escape('Shape must be one of [(), (1,)].')):
+    with pytest.raises(ValueError, match=re.escape('must have shape () or (1,).')):
         validate_number(num)
 
 
 def test_validate_number_without_reshape_rejects_a_1d_array():
-    match = 'Number has shape (1,) which is not allowed. Shape must be ().'
+    match = 'Number must have shape (). Got shape (1,) instead.'
     with pytest.raises(ValueError, match=re.escape(match)):
         validate_number([1], reshape=False)
 
@@ -1790,7 +1798,7 @@ def test_validate_data_range_accepts_equal_bounds():
 
 
 def test_validate_data_range_rejects_a_wrong_number_of_bounds():
-    match = 'Data Range has shape (3,) which is not allowed. Shape must be 2.'
+    match = 'Data Range must have shape (2,). Got shape (3,) instead.'
     with pytest.raises(ValueError, match=re.escape(match)):
         validate_data_range([0, 1, 2])
 
@@ -1816,14 +1824,14 @@ def test_validate_data_range_returns_a_tuple_when_to_list_is_false():
 
 
 def test_validate_arrayNx3_rejects_a_flat_array_of_six():  # noqa: N802
-    match = 'Array has shape (6,) which is not allowed. Shape must be one of [3, (-1, 3)].'
+    match = 'Array must have shape (3,) or (N, 3). Got shape (6,) instead.'
     with pytest.raises(ValueError, match=re.escape(match)):
         validate_arrayNx3([1, 2, 3, 4, 5, 6])
 
 
 def test_validate_arrayNx3_accepts_an_empty_nx3():  # noqa: N802
     assert validate_arrayNx3(np.zeros((0, 3))).shape == (0, 3)
-    with pytest.raises(ValueError, match=re.escape('Array has shape (0,)')):
+    with pytest.raises(ValueError, match=re.escape('Got shape (0,) instead.')):
         validate_arrayNx3([])
 
 
@@ -1846,7 +1854,7 @@ def test_validate_arrayNx3_reshape_cannot_be_overridden():  # noqa: N802
 
 
 def test_validate_arrayN_rejects_a_column_vector():  # noqa: N802
-    match = 'Array has shape (2, 1) which is not allowed. Shape must be one of [(), -1, (1, -1)].'
+    match = 'Array must have shape (), (N,) or (1, N). Got shape (2, 1) instead.'
     with pytest.raises(ValueError, match=re.escape(match)):
         validate_arrayN([[1], [2]])
 
@@ -1860,7 +1868,7 @@ def test_validate_arrayN_reshape_cannot_be_overridden():  # noqa: N802
 
 def test_validate_arrayN_forwards_constraints():  # noqa: N802
     validate_arrayN((1, 2, 3), must_have_length=3)
-    with pytest.raises(ValueError, match='Array must have a length equal to any of: 4'):
+    with pytest.raises(ValueError, match='Array must have a length equal to 4'):
         validate_arrayN((1, 2, 3), must_have_length=4)
 
 
@@ -1915,13 +1923,13 @@ def test_validate_array3_broadcasts_a_single_element_vector():
 
 
 def test_validate_array3_without_broadcast_rejects_a_scalar():
-    match = 'Array has shape () which is not allowed. Shape must be one of [(3,), (1, 3), (3, 1)].'
+    match = 'Array must have shape (3,), (1, 3) or (3, 1). Got shape () instead.'
     with pytest.raises(ValueError, match=re.escape(match)):
         validate_array3(5)
 
 
 def test_validate_array3_broadcast_rejects_a_1x1_array():
-    with pytest.raises(ValueError, match=re.escape('Array has shape (1, 1)')):
+    with pytest.raises(ValueError, match=re.escape('Got shape (1, 1) instead.')):
         validate_array3([[5]], broadcast=True)
 
 
@@ -1941,19 +1949,21 @@ def test_validate_array3_forwards_constraints():
 
 
 def test_validate_axes_rejects_a_wrong_number_of_vectors():
-    match = 'Axes arguments must have a length equal to any of: [1, 2, 3]. Got length 4 instead.'
+    match = 'Axes arguments must have a length equal to 1, 2 or 3. Got length 4 instead.'
     with pytest.raises(ValueError, match=re.escape(match)):
         validate_axes([1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1])
 
 
 def test_validate_axes_single_argument_must_be_3x3():
-    match = 'Axes has shape (2, 3) which is not allowed. Shape must be (3, 3).'
+    match = 'Axes must have shape (3, 3). Got shape (2, 3) instead.'
     with pytest.raises(ValueError, match=re.escape(match)):
         validate_axes(np.eye(3)[:2])
 
 
 def test_validate_axes_rejects_an_unknown_orientation():
-    with pytest.raises(ValueError, match="Axes orientation 'up' is not valid"):
+    with pytest.raises(
+        ValueError, match=re.escape("Axes orientation must be 'right' or 'left'. Got 'up'")
+    ):
         validate_axes(np.eye(3), must_have_orientation='up')
 
 
@@ -2098,12 +2108,14 @@ def test_validate_axes_two_vectors_without_normalize_reject_an_unrepresentable_c
 
 @pytest.mark.parametrize('bad', [np.inf, -np.inf, np.nan])
 def test_validate_axes_rejects_non_finite_vectors(bad):
-    for axes in (
-        ([bad, 0, 0], [0, 1, 0]),
-        ([bad, 0, 0], [bad, 0, 0]),
-        ([1, 0, 0], [0, bad, 0], [0, 0, 1]),
+    for axes, name in (
+        ([[bad, 0, 0], [0, 1, 0]], 'Axes Vector[0]'),
+        ([[bad, 0, 0], [bad, 0, 0]], 'Axes Vector[0]'),
+        ([[1, 0, 0], [0, bad, 0], [0, 0, 1]], 'Axes Vector[1]'),
+        ([[[1, 0, 0], [0, bad, 0], [0, 0, 1]]], 'Axes'),
+        ([np.ma.masked_array([1, bad, 0], [0, 1, 0]), [0, 1, 0], [0, 0, 1]], 'Axes'),
     ):
-        with pytest.raises(ValueError, match=re.escape('Axes must have finite values.')):
+        with pytest.raises(ValueError, match=f'^{re.escape(name)} must have finite values'):
             validate_axes(*axes)
 
 
@@ -2111,7 +2123,10 @@ def test_validate_axes_rejects_non_finite_vectors(bad):
 
 
 def test_validate_rotation_rejects_an_unknown_handedness():
-    with pytest.raises(ValueError, match="must_have_handedness 'up' is not valid"):
+    with pytest.raises(
+        ValueError,
+        match=re.escape("must_have_handedness must be 'right', 'left' or None. Got 'up'"),
+    ):
         validate_rotation(np.eye(3), must_have_handedness='up')
 
 
@@ -2130,7 +2145,7 @@ def test_validate_rotation_keeps_the_input_dtype():
 
 
 def test_validate_rotation_rejects_a_4x4():
-    match = 'Rotation has shape (4, 4) which is not allowed. Shape must be (3, 3).'
+    match = 'Rotation must have shape (3, 3). Got shape (4, 4) instead.'
     with pytest.raises(ValueError, match=re.escape(match)):
         validate_rotation(np.eye(4))
 
@@ -2309,7 +2324,9 @@ def test_validate_transform3x3_accepts_non_finite_values_when_allowed():
 
 
 def test_validate_transform_error_reports_the_name():
-    with pytest.raises(ValueError, match=re.escape('_input has shape (2, 2)')):
+    with pytest.raises(
+        ValueError, match=re.escape('_input must have shape (3, 3) or (4, 4). Got shape (2, 2)')
+    ):
         validate_transform4x4(np.eye(2), name='_input')
     with pytest.raises(ValueError, match='_input must have finite values'):
         validate_transform4x4(np.full((4, 4), np.nan), name='_input')
@@ -2336,26 +2353,26 @@ def test_validate_dimensionality_returns_a_python_int(dimensionality):
 
 
 def test_validate_dimensionality_without_reshape_rejects_a_1d_array():
-    with pytest.raises(ValueError, match=re.escape('Shape must be ().')):
+    with pytest.raises(ValueError, match=re.escape('must have shape ().')):
         validate_dimensionality([1], reshape=False)
 
 
 def test_validate_dimensionality_rejects_a_lowercase_alias():
-    with pytest.raises(ValueError, match='`1d` is not a valid dimensionality'):
+    with pytest.raises(ValueError, match=r"Dimensionality must be 0, .* or '3D'. Got '1d'"):
         validate_dimensionality('1d')
 
 
 def test_validate_dimensionality_rejects_an_out_of_range_alias():
-    with pytest.raises(ValueError, match='`4D` is not a valid dimensionality'):
+    with pytest.raises(ValueError, match=r"Dimensionality must be 0, .* or '3D'. Got '4D'"):
         validate_dimensionality('4D')
 
 
 @pytest.mark.parametrize(
     ('dimensionality', 'match'),
     [
-        (2.5, 'Dimensionality must have integer-like values'),
-        (-0.5, 'Dimensionality must have integer-like values'),
-        (np.nan, 'Dimensionality must have finite values'),
+        (2.5, "Dimensionality must be 0, .* or '3D'. Got 2.5"),
+        (-0.5, "Dimensionality must be 0, .* or '3D'. Got -0.5"),
+        (np.nan, "Dimensionality must be 0, .* or '3D'. Got nan"),
     ],
 )
 def test_validate_dimensionality_rejects_non_integers(dimensionality, match):
@@ -2374,7 +2391,9 @@ def test_validate_dimensionality_rejects_a_boolean():
 def test_check_subdtype_accepts_dtype_names_and_objects():
     check_subdtype('uint8', np.integer)
     check_subdtype(np.dtype('float32'), 'float32')
-    with pytest.raises(TypeError, match="_input has incorrect dtype of 'uint8'"):
+    with pytest.raises(
+        TypeError, match=r'_input must have a dtype that is a subtype of .* Got dtype uint8'
+    ):
         check_subdtype('uint8', np.floating, name='_input')
 
 
@@ -2425,12 +2444,12 @@ def test_check_finite_rejects_a_single_non_finite_element():
 
 def test_check_integer_strict_requires_an_integer_dtype():
     check_integer(np.array([1, 2]), strict=True)
-    with pytest.raises(TypeError, match='must be a subtype of'):
+    with pytest.raises(TypeError, match='must have a dtype that is a subtype of'):
         check_integer([1.0], strict=True)
 
 
 def test_check_integer_strict_error_reports_the_name():
-    with pytest.raises(TypeError, match='_input has incorrect dtype'):
+    with pytest.raises(TypeError, match='_input must have a dtype that is a subtype of'):
         check_integer([1.0], strict=True, name='_input')
 
 
@@ -2441,7 +2460,7 @@ def test_check_nonnegative_error_reports_the_name():
 
 @pytest.mark.parametrize('check', [check_greater_than, check_less_than])
 def test_check_comparison_rejects_an_invalid_value(check):
-    with pytest.raises(ValueError, match=re.escape('Value has shape (1,) which is not allowed')):
+    with pytest.raises(ValueError, match=re.escape('Value must have shape (). Got shape (1,)')):
         check([1], [1])
     with pytest.raises(TypeError, match=re.escape('Value must have real numbers.')):
         check([1], 'a')
@@ -2454,7 +2473,7 @@ def test_check_range_rejects_an_unsorted_range():
 
 @pytest.mark.parametrize('rng', [[1], [1, 2, 3]])
 def test_check_range_rejects_a_range_without_two_elements(rng):
-    with pytest.raises(ValueError, match=r'Range has shape .* Shape must be 2\.'):
+    with pytest.raises(ValueError, match=r'Range must have shape \(2,\)\. Got shape .* instead\.'):
         check_range([1], rng=rng)
 
 
@@ -2466,7 +2485,7 @@ def test_check_range_accepts_open_intervals():
 def test_check_shape_wildcard_matches_any_size():
     check_shape(np.zeros((4, 3)), (-1, 3))
     check_shape(np.zeros((0, 3)), (-1, 3))
-    match = 'Array has shape (4, 3) which is not allowed. Shape must be (-1, 2).'
+    match = 'Array must have shape (N, 2). Got shape (4, 3) instead.'
     with pytest.raises(ValueError, match=re.escape(match)):
         check_shape(np.zeros((4, 3)), (-1, 2))
 
@@ -2474,9 +2493,9 @@ def test_check_shape_wildcard_matches_any_size():
 @pytest.mark.parametrize(
     ('shape', 'error_type', 'match'),
     [
-        ((1.5,), TypeError, 'All items of Shape must be an instance of'),
+        ((1.5,), TypeError, 'Shape must be an integer or a tuple'),
         ((-2,), ValueError, 'Shape values must all be greater than or equal to -1'),
-        ('abc', TypeError, 'Shape must be an instance of any type'),
+        ('abc', TypeError, 'Shape must be an integer or a tuple'),
         (None, TypeError, '`None` is not a valid shape'),
     ],
     ids=['float', 'negative', 'string', 'none'],
@@ -2528,13 +2547,13 @@ def test_check_instance_accepts_union_types(obj, classinfo):
 
 
 def test_check_instance_rejects_when_no_type_in_the_tuple_matches():
-    with pytest.raises(TypeError, match='Object must be an instance of any type'):
+    with pytest.raises(TypeError, match=r'Object must be an instance of .* or '):
         check_instance(0.0, (int, str))
 
 
 def test_check_instance_exact_type_from_a_tuple():
     check_instance(0, (int, str), allow_subclass=False)
-    with pytest.raises(TypeError, match='must have one of the following types'):
+    with pytest.raises(TypeError, match=r'must have type .* or '):
         check_instance(True, (int, str), allow_subclass=False)
 
 
@@ -2551,9 +2570,9 @@ def test_check_iterable_items_exact_type():
 
 
 def test_check_contains_qualifier_depends_on_the_container():
-    with pytest.raises(ValueError, match=re.escape('must be one of: \n\t(1, 2)')):
+    with pytest.raises(ValueError, match=re.escape('Input must be 1 or 2. Got 3 instead.')):
         check_contains((1, 2), must_contain=3)
-    with pytest.raises(ValueError, match=re.escape('must be in: \n\t{1, 2}')):
+    with pytest.raises(ValueError, match=re.escape('Input must be in {1, 2}. Got 3 instead.')):
         check_contains({1, 2}, must_contain=3)
 
 
@@ -2562,7 +2581,7 @@ def test_check_contains_qualifier_depends_on_the_container():
 )
 def test_check_length_allow_scalar_counts_a_scalar_as_length_one(scalar):
     check_length(scalar, allow_scalar=True, exact_length=1)
-    with pytest.raises(ValueError, match='must have a length equal to any of: 2'):
+    with pytest.raises(ValueError, match='must have a length equal to 2'):
         check_length(scalar, allow_scalar=True, exact_length=2)
 
 
@@ -2693,9 +2712,14 @@ def test_check_unique(array):
     ids=repr,
 )
 def test_check_unique_raises(array):
-    with pytest.raises(ValueError, match=r'^Array must not contain duplicate values\.$'):
+    with pytest.raises(
+        ValueError, match=r'^Array must not contain duplicate values\. Got .* more than once\.$'
+    ):
         check_unique(array)
-    with pytest.raises(ValueError, match=r'^Coordinates must not contain duplicate values\.$'):
+    with pytest.raises(
+        ValueError,
+        match=r'^Coordinates must not contain duplicate values\. Got .* more than once\.$',
+    ):
         check_unique(array, name='Coordinates')
 
 
@@ -2788,7 +2812,9 @@ def test_validate_array_must_be_unique():
     assert validate_array([1, 1], must_be_unique=False).tolist() == [1, 1]
     with pytest.raises(ValueError, match='must not contain duplicate values'):
         validate_array([np.nan, np.nan], must_be_unique=True, must_be_finite=False)
-    with pytest.raises(ValueError, match=r'^x must not contain duplicate values\.$'):
+    with pytest.raises(
+        ValueError, match=r'^x must not contain duplicate values\. Got 1\.0 more than once\.$'
+    ):
         validate_array([1.0, 2.0, 1.0], must_be_unique=True, name='x')
     with pytest.raises(ValueError, match='must not contain duplicate values'):
         validate_arrayN([0, 1, 1], must_be_unique=True)
@@ -2826,7 +2852,7 @@ def test_huge_int_fails_value_checks_with_value_error():
         validate_arrayN_unsigned(HUGE)
     with pytest.raises(ValueError, match='must all be greater than 1'):
         check_greater_than(1, HUGE)
-    with pytest.raises(ValueError, match='must all be less than or equal to 3'):
+    with pytest.raises(ValueError, match=f"Dimensionality must be 0, .* or '3D'. Got {HUGE}"):
         validate_dimensionality(HUGE)
 
 
@@ -3278,7 +3304,9 @@ def test_dtype_out_follows_the_casting_rules_of_numpy(source, dtype_out, same_va
 
 
 def test_dtype_out_that_equals_another_object_is_not_taken_for_it():
-    with pytest.raises(TypeError, match="Cannot interpret 'True' as a data type"):
+    with pytest.raises(
+        TypeError, match=r'dtype_out must be a dtype that an array can have\. Got True'
+    ):
         validate_array([1.5], dtype_out=True)
     match = re.escape('less than or equal to 127 to have dtype int8.')
     with pytest.raises(ValueError, match=match):
@@ -3333,7 +3361,7 @@ def test_integers_beyond_one_integer_dtype_reshaped_then_broadcast(broadcast_to)
 
 
 def test_dtype_out_that_is_no_dtype():
-    with pytest.raises(TypeError, match='Field elements must be 2- or 3-tuples'):
+    with pytest.raises(TypeError, match='dtype_out must be a dtype that an array can have'):
         validate_array([2.0**63], dtype_out=[1, 2])
 
 
@@ -3498,12 +3526,12 @@ def test_must_be_sorted_rejects_other_types(value):
 )
 @pytest.mark.parametrize('wrap', [str, np.str_, lambda text: [text], np.array], ids=repr)
 def test_validate_dimensionality_rejects_other_spellings(alias, wrap):
-    with pytest.raises(ValueError, match='is not a valid dimensionality'):
+    with pytest.raises(ValueError, match=r"Dimensionality must be 0, .* or '3D'"):
         validate_dimensionality(wrap(alias), must_be_in_range=[0, 100])
 
 
 def test_validate_dimensionality_rejects_a_long_number_alias():
-    with pytest.raises(ValueError, match='is not a valid dimensionality'):
+    with pytest.raises(ValueError, match=r"Dimensionality must be 0, .* or '3D'"):
         validate_dimensionality('99999999999999999999D')
 
 
@@ -3534,9 +3562,7 @@ def test_times_are_not_real_numbers(value):
         validate_array(value)
     with pytest.raises(TypeError, match=r'must have real numbers.'):
         _cast_to_numpy(value, must_be_real=True)
-    match = (
-        "Array has incorrect dtype of '.*'. The dtype must be a subtype of <class 'numpy.integer'>"
-    )
+    match = "Array must have a dtype that is a subtype of <class 'numpy.integer'>. Got dtype .*64"
     with pytest.raises(TypeError, match=match):
         check_integer(value, strict=True)
     assert validate_array(value, must_be_real=False) is not None
@@ -3691,10 +3717,10 @@ def test_validate_arrayN_unsigned_rejects_a_list_beyond_the_builtin_int(value, o
     ('rng', 'shape'), [([0, 10, 20], '(3,)'), (5, '()'), ([], '(0,)'), ([[0, 10]], '(1, 2)')]
 )
 def test_validate_arrayN_unsigned_validates_the_range_like_check_range(rng, shape):  # noqa: N802
-    match = re.escape(f'Range has shape {shape} which is not allowed. Shape must be 2.')
-    with pytest.raises(ValueError, match=match):
+    match = re.escape(f'must have shape (2,). Got shape {shape} instead.')
+    with pytest.raises(ValueError, match=f'^Range {match}'):
         check_range([5], rng)
-    with pytest.raises(ValueError, match=match):
+    with pytest.raises(ValueError, match=f'^must_be_in_range {match}'):
         validate_arrayN_unsigned([5], must_be_in_range=rng)
 
 
@@ -3718,10 +3744,8 @@ def test_validate_arrayN_unsigned_keeps_accepting_integer_dtypes(dtype_out):  # 
 @pytest.mark.filterwarnings('ignore:the matrix subclass:PendingDeprecationWarning')
 def test_matrix_that_cannot_be_reshaped_raises():
     matrix = np.matrix([[1.0, 2.0], [3.0, 4.0]])
-    for reshape_to in (-1, 4, (4,), (2, 1, 2)):
-        match = re.escape(
-            f"Array of type <class 'numpy.matrix'> cannot be reshaped to shape {reshape_to}."
-        )
+    for reshape_to, shown in ((-1, '(N,)'), (4, '(4,)'), ((4,), '(4,)'), ((2, 1, 2), '(2, 1, 2)')):
+        match = re.escape(f"Array of type <class 'numpy.matrix'> cannot be reshaped to {shown}.")
         with pytest.raises(ValueError, match=match):
             validate_array(matrix, reshape_to=reshape_to)
     assert validate_array(matrix, reshape_to=(1, 4)).shape == (1, 4)
@@ -3732,13 +3756,13 @@ def test_matrix_that_cannot_be_reshaped_raises():
 @pytest.mark.filterwarnings('ignore:the matrix subclass:PendingDeprecationWarning')
 def test_matrix_that_cannot_be_broadcast_raises():
     matrix = np.matrix([[1.0, 2.0]])
-    match = re.escape(
-        "Array of type <class 'numpy.matrix'> cannot be broadcast to shape (2, 2, 2)."
-    )
+    match = re.escape("Array of type <class 'numpy.matrix'> cannot be broadcast to (2, 2, 2).")
     with pytest.raises(ValueError, match=match):
         validate_array(matrix, broadcast_to=(2, 2, 2))
+    with pytest.raises(ValueError, match=re.escape('cannot be broadcast to (1, 2, 2).')):
+        validate_array(np.matrix([[1, 2], [3, 4]]), broadcast_to=(1, 2, 2))
     assert validate_array(matrix, broadcast_to=(3, 2)).shape == (3, 2)
-    with pytest.raises(ValueError, match=r'could not be broadcast|broadcast'):
+    with pytest.raises(ValueError, match=r'with shape .* cannot be broadcast to'):
         validate_array(matrix, broadcast_to=(3, 5))
     assert validate_array(matrix, broadcast_to=(2, 1, 2), as_any=False).shape == (2, 1, 2)
 
@@ -3774,11 +3798,11 @@ def test_checks_keep_accepting_containers():
 def test_check_subdtype_rejects_none():
     with pytest.raises(TypeError, match=r'Input must be a dtype or an array. Got None instead.'):
         check_subdtype(None, float)
-    match = 'The base dtype must be a dtype or a sequence of dtypes. Got None instead.'
+    match = 'base_dtype must be a dtype or a sequence of dtypes. Got None instead.'
     for base in (None, [float, None], (None, float)):
         with pytest.raises(TypeError, match=match):
             check_subdtype(float, base)
-    with pytest.raises(TypeError, match=match):
+    with pytest.raises(TypeError, match=match.replace('base_dtype', 'must_have_dtype')):
         validate_array([1.0], must_have_dtype=[float, None])
 
 
@@ -3908,13 +3932,11 @@ def test_checks_accept_numpy_integer_sizes():
     assert check_length(A23, np.int64(2)) is A23
     assert check_length(A23, min_length=np.int64(1), max_length=np.uint8(2)) is A23
     assert check_length(A23, min_length=np.array(2)) is A23
-    with pytest.raises(
-        ValueError, match=r'Array must have a length equal to any of: 3. Got length 2'
-    ):
+    with pytest.raises(ValueError, match=r'Array must have a length equal to 3. Got length 2'):
         check_length(A23, np.int64(3))
-    with pytest.raises(ValueError, match=r'Got 2, expected one of \[0, 1\]'):
+    with pytest.raises(ValueError, match=re.escape('must have 0 or 1 dimensions. Got 2 instead')):
         check_ndim(A23, [0, 1])
-    with pytest.raises(ValueError, match='Got 2, expected 1'):
+    with pytest.raises(ValueError, match=re.escape('must have 1 dimension. Got 2')):
         check_ndim(A23, np.int64(1))
     with pytest.raises(ValueError, match='Array must have a minimum length of 3'):
         check_length(A23, min_length=np.int64(3))
@@ -3958,11 +3980,11 @@ def test_masked_array_is_checked_with_its_mask():
 
 def test_masked_array_as_a_spec_is_read_with_its_mask():
     spec = np.ma.masked_array([1, 2], mask=[True, False])
-    with pytest.raises(ValueError, match='incorrect number of dimensions'):
+    with pytest.raises(ValueError, match=re.escape('must have 2 dimensions. Got 1')):
         check_ndim([], spec)
-    with pytest.raises(ValueError, match='incorrect number of dimensions'):
+    with pytest.raises(ValueError, match=re.escape('must have 2 dimensions. Got 1')):
         validate_array([], must_have_ndim=spec)
-    with pytest.raises(ValueError, match='must have a length equal to any of'):
+    with pytest.raises(ValueError, match='must have a length equal to'):
         check_length('abc', np.ma.masked_array([3, 2], mask=[True, False]))
     with pytest.raises(ValueError, match='must be sorted in ascending order'):
         check_range(0, np.ma.masked_array([0, 1], mask=[True, False]))
@@ -4042,11 +4064,11 @@ def test_validate_axes_normalize_keeps_the_memory_layout():
     assert np.array_equal(normalized, transposed / 2)
 
 
-def test_duplicate_keyword_error_names_the_function():
-    match = r'pyvista_validation\.check\.check_sorted\(\) got multiple values'
-    with pytest.raises(TypeError, match=match):
-        validate_array(0, must_be_sorted={'name': 'x'})
-    assert validate_array.__qualname__ == 'validate_array'
+@pytest.mark.parametrize('key', ['name', 'nope'])
+def test_unknown_key_of_must_be_sorted_is_named(key):
+    match = f"must_be_sorted can only have the keys 'ascending', 'strict' and 'axis'. Got '{key}'"
+    with pytest.raises(TypeError, match=re.escape(match)):
+        validate_array(0, must_be_sorted={key: 'x'})
 
 
 # Bound and range comparisons are exact for integers that float64 cannot hold.
@@ -4185,9 +4207,11 @@ def test_range_with_an_object_beside_a_bound_beyond_64_bits_is_rejected():
 
 
 def test_range_whose_order_only_rounding_hides_is_rejected():
-    match = 'Range with 2 elements must be sorted in ascending order'
-    with pytest.raises(ValueError, match=match):
+    match = 'with 2 elements must be sorted in ascending order'
+    with pytest.raises(ValueError, match=f'^Range {match}'):
         check_range([1], [2**53 + 1, float(2**53)])
+    with pytest.raises(ValueError, match=f'^must_be_in_range {match}'):
+        validate_array([1], must_be_in_range=[2**53 + 1, float(2**53)])
     with pytest.raises(ValueError, match=match):
         check_range([1], [2**70, 2**70 - 1])
     with pytest.raises(ValueError, match=match):
@@ -4415,7 +4439,7 @@ def test_comparison_bound_must_not_be_a_boolean():
 
 
 def test_exact_length_beyond_every_array_dtype_is_rejected():
-    with pytest.raises(ValueError, match='must have a length equal to any of'):
+    with pytest.raises(ValueError, match='must have a length equal to'):
         check_length([1, 2], exact_length=10**400)
 
 
@@ -4570,7 +4594,7 @@ def test_check_integer_on_other_dtypes():
     for values in ([1.5], [np.nan], [1.0, 2.5]):
         with pytest.raises(ValueError, match='must have integer-like values'):
             check_integer(np.array(values))
-    with pytest.raises(TypeError, match='incorrect dtype'):
+    with pytest.raises(TypeError, match='must have a dtype that is a subtype of'):
         check_integer(whole, strict=True)
     assert check_integer(7) == 7
     assert check_integer([1, 2]) == [1, 2]
@@ -4637,10 +4661,13 @@ def test_cast_to_tuple_of_sequences_and_objects():
 def test_check_length_with_one_exact_length(sized):
     assert check_length(sized, exact_length=3) is sized
     assert check_length(sized, 3) is sized
-    for wrong in (2, 0, -3, 2**63 - 1, 2**63, 2**70):
-        match = f'Array must have a length equal to any of: {wrong}. Got length 3 instead.'
+    for wrong in (2, 0, 2**63 - 1, 2**63, 2**70):
+        match = f'Array must have a length equal to {wrong}. Got length 3 instead.'
         with pytest.raises(ValueError, match=re.escape(match)):
             check_length(sized, exact_length=wrong)
+    match = 'exact_length must be greater than or equal to 0. Got -3 instead.'
+    with pytest.raises(ValueError, match=match):
+        check_length(sized, exact_length=-3)
 
 
 def test_check_length_with_exact_lengths_that_are_not_python_ints():
@@ -4656,16 +4683,20 @@ def test_check_length_with_exact_lengths_that_are_not_python_ints():
 )
 def test_check_ndim_with_one_number_of_dimensions(array, ndim):
     assert check_ndim(array, ndim) is array
-    for wrong in (ndim + 1, -1, 2**63 - 1, 2**63):
-        match = f'x has the incorrect number of dimensions. Got {ndim}, expected {wrong}.'
+    for wrong in (ndim + 1, 2**63 - 1, 2**63):
+        match = f'x must have {wrong} dimension{"s" * (wrong != 1)}. Got {ndim} instead.'
         with pytest.raises(ValueError, match=re.escape(match)):
             check_ndim(array, wrong, name='x')
+    with pytest.raises(
+        ValueError, match=re.escape('ndim must be greater than or equal to 0. Got -1 instead')
+    ):
+        check_ndim(array, -1, name='x')
 
 
 def test_check_ndim_rejects_what_is_not_an_array_or_a_number_of_dimensions():
     with pytest.raises(TypeError, match='Object arrays are not supported'):
         check_ndim(np.array([1], dtype=object), 1)
-    with pytest.raises(ValueError, match='Input cannot be cast'):
+    with pytest.raises(ValueError, match='Array cannot be cast'):
         check_ndim([[1, 2], [3]], 1)
     for wrong in (True, 1.0, 2.0):
         with pytest.raises(TypeError, match='ndim must be an integer'):
@@ -4797,7 +4828,7 @@ def test_transform_rejects_several_rotations():
     for _ in range(2):
         for count in (1, 2):
             rotations = Rotation.from_euler('z', [[10]] * count, degrees=True)
-            match = f'Transform has shape ({count}, 3, 3) which is not allowed.'
+            match = f'Transform must have shape (3, 3). Got shape ({count}, 3, 3) instead.'
             with pytest.raises(ValueError, match=re.escape(match)):
                 validate_transform3x3(rotations)
             with pytest.raises(ValueError, match=re.escape(match)):
@@ -4811,7 +4842,7 @@ def test_transform_rejects_an_empty_stack_of_rotations():
         rotations = Rotation.from_matrix(np.zeros((0, 3, 3)))
     except ValueError:
         pytest.skip('This SciPy has no empty rotations')
-    with pytest.raises(ValueError, match=r'Transform has shape \(0,\) '):
+    with pytest.raises(ValueError, match=r'Transform must have shape .* Got shape \(0,\) instead'):
         validate_transform4x4(rotations)
 
 
@@ -4836,3 +4867,974 @@ assert not {'vtkMatrix3x3', 'vtkMatrix4x4', 'vtkTransform', 'Rotation'} & set(va
     for accelerate in ('true', 'false'):
         env = {**os.environ, 'PYVISTA_VALIDATION_ACCELERATE': accelerate}
         assert subprocess.run([sys.executable, '-c', code], check=False, env=env).returncode == 0
+
+
+def test_one_of_joins_values_as_a_phrase():
+    assert _one_of(['a']) == 'a'
+    assert _one_of(['a', 'b']) == 'a or b'
+    assert _one_of(['a', 'b', 'c']) == 'a, b or c'
+    assert _one_of([]) == 'one of []'
+
+
+def test_shape_text_names_each_size_that_can_vary():
+    assert _shape_text(()) == '()'
+    assert _shape_text((3,)) == '(3,)'
+    assert _shape_text((-1,)) == '(N,)'
+    assert _shape_text((-1, 3, -1)) == '(N, 3, M)'
+    assert _shape_text((-1,) * 10) == '(N, M, L, K, J, I, H, G, -1, -1)'
+
+
+@pytest.mark.parametrize(
+    ('check', 'message'),
+    [
+        (lambda: check_finite([1, np.nan, np.inf]), 'Array must have finite values. Got nan'),
+        (lambda: check_integer([1, 2.5, 3.5]), 'Array must have integer-like values. Got 2.5'),
+        (lambda: check_nonnegative([-1, -2]), 'greater than or equal to 0. Got -2'),
+        (lambda: check_less_than([1, 9, 5], 3), 'less than 3. Got 9'),
+        (lambda: check_greater_than([1.0, np.nan], 0), 'greater than 0. Got nan'),
+        (lambda: check_range([0, 9, -4], [0, 5]), 'greater than or equal to 0. Got -4'),
+        (lambda: check_less_than(HUGE, 1), f'less than 1. Got {HUGE}'),
+        (lambda: check_unique([3, 1, 3, 1]), 'duplicate values. Got 1 more than once.'),
+        (lambda: check_unique(['b', 'b']), "duplicate values. Got 'b' more than once."),
+        (lambda: check_unique([2, np.nan, np.nan]), 'duplicate values. Got nan more than once.'),
+        (lambda: validate_array([1, 2.5], dtype_out=int), 'to have dtype int64. Got 2.5'),
+        (lambda: validate_array([1, 300], dtype_out='uint8'), 'to have dtype uint8. Got 300'),
+        (lambda: validate_array([-5, 300], dtype_out='uint8'), 'to have dtype uint8. Got -5'),
+        (lambda: validate_arrayN_unsigned([1, 300], dtype_out='uint8'), 'Got 300'),
+        (
+            lambda: validate_array([np.array(300), np.array(1)], dtype_out='uint8'),
+            'to have dtype uint8. Got 300 instead.',
+        ),
+        (lambda: check_unique(np.array([True, True])), 'Got True more than once.'),
+        (lambda: check_unique(np.array([(1, 2), (1, 2)], 'i,i')), 'Got (1, 2) more than once.'),
+        (
+            lambda: check_unique(np.ma.masked_array([1, 1, 3, 3], mask=[1, 1, 0, 0])),
+            'Got 3 more than once.',
+        ),
+        (lambda: check_ndim([[[1]]], [1, 2]), 'must have 1 or 2 dimensions. Got 3 instead.'),
+        (lambda: check_length([[1]], must_be_1d=True, name='x'), 'x must have shape (N,).'),
+        (lambda: check_contains('', must_contain='z'), "Input must be in ''. Got 'z' instead."),
+        (
+            lambda: check_length(np.array('a'), 2, allow_scalar=True),
+            'equal to 2. Got a single value instead.',
+        ),
+        (lambda: check_shape([1], []), 'must have shape one of []. Got shape (1,) instead.'),
+        (
+            lambda: check_length(5, exact_length=2, allow_scalar=True),
+            'to 2. Got a single number instead',
+        ),
+        (
+            lambda: check_length(np.array(5), min_length=2, allow_scalar=True),
+            '2. Got a single number instead',
+        ),
+        (lambda: validate_array(5, must_have_length=2), 'equal to 2. Got a single number instead'),
+        (lambda: check_unique([1, 2, 2]), 'Got 2 more than once.'),
+        (
+            lambda: check_less_than(np.float32([0.1]), 0.1),
+            'less than 0.1. Got 0.10000000149011612 instead.',
+        ),
+        (
+            lambda: check_greater_than(np.float32([0.7]), 0.7),
+            'greater than 0.7. Got 0.699999988079071 instead.',
+        ),
+        (lambda: check_shape([1], (2, -2)), 'greater than or equal to -1. Got -2 instead.'),
+        (lambda: validate_dimensionality([7]), "'2D' or '3D'. Got [7] instead."),
+        (lambda: validate_array([1, 2], broadcast_to=4), 'cannot be broadcast to (4,).'),
+        (
+            lambda: validate_dimensionality(2.5, must_be_in_range=[0, 100]),
+            'must have integer-like values. Got 2.5 instead.',
+        ),
+        (
+            lambda: validate_array([1], must_be_in_range=[np.nan, 1], name='Range'),
+            'must_be_in_range',
+        ),
+        (lambda: check_range([5], ['b', 'a']), 'must be sorted in ascending order.'),
+    ],
+)
+def test_message_shows_the_value_that_failed(check, message):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        check()
+
+
+@pytest.mark.parametrize(
+    ('check', 'array'),
+    [
+        (check_finite, np.ma.masked_array([np.inf, np.nan, 2.0], mask=[True, False, False])),
+        (check_integer, np.ma.masked_array([1.5, 2.5, 2.0], mask=[True, False, False])),
+    ],
+)
+def test_message_never_shows_a_masked_value(check, array):
+    shown = array.data[1]
+    with pytest.raises(ValueError, match=rf'values\. Got {shown} instead\.$'):
+        check(array)
+
+
+@pytest.mark.parametrize(
+    'array',
+    [
+        np.ma.masked_array([1, 2], mask=True),
+        np.ma.masked_array([1, 1], mask=True),
+        np.ma.masked_array([1, 2.5, np.nan], mask=[False, True, False]),
+    ],
+)
+def test_masked_values_are_no_duplicates(array):
+    assert check_unique(array) is array
+
+
+def test_first_failed_value_is_never_a_masked_one():
+    array = np.ma.masked_array([-5, -3], mask=[True, False])
+    assert _got_first(array, array >= 0) == ' Got -3 instead.'
+
+
+def test_integer_limit_is_blamed_only_on_a_value_beyond_it():
+    top = 2**63 - 1
+    with pytest.raises(
+        ValueError, match=re.escape('must all be integers to have dtype int64. Got 1.5')
+    ):
+        validate_array([top, 1.5], dtype_out=int)
+    with pytest.raises(ValueError, match=f'less than or equal to {top} .* Got {top + 1} instead'):
+        validate_array([top + 1, 1.5], dtype_out=int)
+
+
+def test_message_of_a_ragged_sequence_says_so():
+    match = re.escape(
+        "cannot be cast as <class 'numpy.ndarray'>. Its items have different shapes."
+    )
+    with pytest.raises(ValueError, match=match):
+        validate_array([[1], [1, 2]])
+
+
+def test_reshape_and_broadcast_messages_name_the_array():
+    match = re.escape('x with shape (3,) cannot be reshaped to (2, N).')
+    with pytest.raises(ValueError, match=match):
+        validate_array([1, 2, 3], reshape_to=(2, -1), name='x')
+    match = re.escape('x with shape (3,) cannot be broadcast to (2, 2).')
+    with pytest.raises(ValueError, match=match):
+        validate_array([1, 2, 3], broadcast_to=(2, 2), name='x')
+
+
+def test_range_message_names_the_option_and_nan():
+    match = re.escape('must_be_in_range must not contain NaN. Got [nan, 1] instead.')
+    with pytest.raises(ValueError, match=match):
+        validate_array([1], must_be_in_range=[np.nan, 1])
+    with pytest.raises(ValueError, match='Range must not contain NaN'):
+        check_range([1], [0.0, np.nan])
+
+
+def test_ndim_is_checked_before_shape_and_length():
+    options = {'must_have_ndim': 2, 'must_have_shape': (-1, 3), 'must_have_length': 4}
+    with pytest.raises(ValueError, match=re.escape('must have 2 dimensions. Got 1')):
+        validate_array([1, 2], **options)
+    with pytest.raises(ValueError, match=re.escape('must have shape (N, 3). Got shape (1, 2)')):
+        validate_array([[1, 2]], **options)
+    with pytest.raises(ValueError, match=re.escape('must have a length equal to 4. Got length 1')):
+        validate_array([[1, 2, 3]], **options)
+
+
+@pytest.mark.parametrize(
+    ('options', 'message'),
+    [
+        (
+            {'must_have_ndim': 2, 'must_have_shape': 2},
+            (
+                'must_have_ndim=2 and must_have_shape=(2,) cannot both be met. '
+                'Shape (2,) has 1 dimension.'
+            ),
+        ),
+        (
+            {'must_have_ndim': [0, 3], 'must_have_shape': [2, (-1, 3)]},
+            (
+                'must_have_ndim=(0, 3) and must_have_shape=[(2,), (N, 3)] cannot both be met. '
+                'The shape always has 1 or 2 dimensions.'
+            ),
+        ),
+        (
+            {'must_have_ndim': 2, 'broadcast_to': 3},
+            'must_have_ndim=2 and broadcast_to=(3,) cannot both be met.',
+        ),
+        (
+            {'must_have_ndim': 0, 'must_have_length': 2},
+            (
+                'must_have_ndim=0 and must_have_length=2 cannot both be met. '
+                'A scalar counts as length 1.'
+            ),
+        ),
+        (
+            {'must_have_shape': 3, 'must_have_length': [1, 4]},
+            (
+                'must_have_shape=(3,) and must_have_length=(1, 4) cannot both be met. '
+                'The length is always 3.'
+            ),
+        ),
+        (
+            {'must_have_shape': [3, (4, 1)], 'must_have_min_length': 5},
+            'must_have_shape=[(3,), (4, 1)] and must_have_min_length=5 cannot both be met.',
+        ),
+        (
+            {'must_have_shape': 2, 'must_have_max_length': 1},
+            (
+                'must_have_shape=(2,) and must_have_max_length=1 cannot both be met. '
+                'The length is always 2.'
+            ),
+        ),
+        (
+            {'must_have_shape': 3, 'reshape_to': (2, 2)},
+            (
+                'must_have_shape=(3,) and reshape_to=(2, 2) cannot both be met. '
+                'Shape (3,) has 3 elements, not 4.'
+            ),
+        ),
+        (
+            {'must_have_shape': (-1, 3), 'reshape_to': (2, 2)},
+            'must_have_shape=(N, 3) and reshape_to=(2, 2) cannot both be met.',
+        ),
+        (
+            {'must_have_shape': 3, 'broadcast_to': (2, 2)},
+            'must_have_shape=(3,) and broadcast_to=(2, 2) cannot both be met.',
+        ),
+        (
+            {'reshape_to': (3, 1), 'broadcast_to': (2, 2)},
+            'reshape_to=(3, 1) and broadcast_to=(2, 2) cannot both be met.',
+        ),
+        (
+            {'broadcast_to': (2, 3), 'must_have_length': 3},
+            (
+                'broadcast_to=(2, 3) and must_have_length=3 cannot both be met. '
+                'The length is always 2.'
+            ),
+        ),
+        (
+            {'must_have_length': [1, 2], 'must_have_min_length': 3},
+            'must_have_length=(1, 2) and must_have_min_length=3 cannot both be met.',
+        ),
+        (
+            {'must_have_length': 3, 'must_have_max_length': 2},
+            'must_have_length=3 and must_have_max_length=2 cannot both be met.',
+        ),
+        ({'reshape_to': (-1, -1)}, 'reshape_to can have only one -1. Got (-1, -1) instead.'),
+        (
+            {'broadcast_to': (-1, 3)},
+            'broadcast_to values must be greater than or equal to 0. Got -1 instead.',
+        ),
+        (
+            {'must_have_ndim': -1},
+            'must_have_ndim must be greater than or equal to 0. Got -1 instead.',
+        ),
+        (
+            {'must_have_length': -2},
+            'must_have_length must be greater than or equal to 0. Got -2 instead.',
+        ),
+        (
+            {'must_have_max_length': -1},
+            'must_have_max_length must be greater than or equal to 0. Got -1 instead.',
+        ),
+    ],
+)
+@pytest.mark.parametrize('array', [5, [1, 2], [1, 2, 3, 4, 5], [[1, 2], [3, 4]]])
+def test_options_that_conflict_are_named(array, options, message):
+    with pytest.raises(ValueError, match=f'^{re.escape(message)}$'):
+        validate_array(array, **options)
+
+
+@pytest.mark.parametrize(
+    ('options', 'error', 'message'),
+    [
+        ({'must_have_length': 'a'}, TypeError, 'must_have_length must be an integer'),
+        ({'must_have_max_length': 1.5}, TypeError, 'must_have_max_length must be an integer'),
+        ({'must_have_shape': 1.5}, TypeError, 'must_have_shape must be an integer'),
+        ({'must_have_shape': (1.5,)}, TypeError, 'must_have_shape must be an integer'),
+        ({'reshape_to': (2, -2)}, ValueError, 'reshape_to values must all be greater than'),
+    ],
+)
+def test_an_invalid_option_is_reported_before_any_other_failure(options, error, message):
+    with pytest.raises(error, match=message):
+        validate_array([1, 2], must_have_ndim=3, **options)
+    with pytest.raises(error, match=message):
+        validate_array([1, 2], must_have_ndim=3, broadcast_to=1, **options)
+
+
+def test_options_that_some_array_can_meet_are_no_conflict():
+    choices = {
+        'must_have_ndim': (None, 0, 1, (1, 2)),
+        'must_have_shape': (None, (), 2, (-1, 3), [(), -1, (1, -1)]),
+        'reshape_to': (None, -1, (2, 3), (3, -1), 0),
+        'broadcast_to': (None, 3, (2, 3)),
+        'must_have_length': (None, 1, 3, (1, 2)),
+    }
+    shapes = [shape for n in range(3) for shape in itertools.product((0, 1, 2, 3, 6), repeat=n)]
+    conflicts = set()
+    for values in itertools.product(*choices.values()):
+        options = dict(zip(choices, values, strict=True))
+        error = _shape_option_error(**options)
+        if error is None:
+            continue
+        message = str(error)
+        # The options that the message names conflict by themselves, without the others
+        named = tuple(
+            (name, str(value)) for name, value in options.items() if f'{name}=' in message
+        )
+        assert len(named) >= 2
+        fewest = {name: options[name] for name, _ in named}
+        assert str(_shape_option_error(**fewest)) == message
+        if named in conflicts:
+            continue
+        conflicts.add(named)
+        for shape in shapes:
+            with pytest.raises(ValueError, match=re.escape(message)):
+                validate_array(np.zeros(shape), **fewest)
+    assert len(conflicts) > 30
+
+
+@pytest.mark.parametrize(
+    ('options', 'message'),
+    [
+        (
+            {'must_have_shape': (2, 3), 'reshape_to': -1, 'must_have_length': 2},
+            (
+                'must_have_shape=(2, 3), reshape_to=(-1,) and must_have_length=2 cannot all '
+                'be met. The length is always 6.'
+            ),
+        ),
+        (
+            {'must_have_shape': (2, 3), 'reshape_to': 6, 'must_have_length': 2},
+            'reshape_to=(6,) and must_have_length=2 cannot both be met. The length is always 6.',
+        ),
+        (
+            {'must_have_length': (1, 5), 'must_have_min_length': 2, 'must_have_max_length': 4},
+            (
+                'must_have_length=(1, 5), must_have_min_length=2 and must_have_max_length=4 '
+                'cannot all be met.'
+            ),
+        ),
+        (
+            {'must_have_shape': []},
+            'must_have_shape must allow at least one value. Got [] instead.',
+        ),
+        ({'must_have_ndim': []}, 'must_have_ndim must allow at least one value. Got [] instead.'),
+        (
+            {'must_have_length': []},
+            'must_have_length must allow at least one value. Got [] instead.',
+        ),
+        ({'reshape_to': (0, -1)}, 'reshape_to cannot have 0 and -1. Got (0, -1) instead.'),
+        (
+            {'broadcast_to': (), 'must_have_length': 2},
+            (
+                'broadcast_to=() and must_have_length=2 cannot both be met. '
+                'A scalar counts as length 1.'
+            ),
+        ),
+        (
+            {'must_have_ndim': 1, 'must_have_shape': [3, (4, 1)], 'must_have_length': 4},
+            (
+                'must_have_ndim=1, must_have_shape=[(3,), (4, 1)] and must_have_length=4 '
+                'cannot all be met. The length is always 3.'
+            ),
+        ),
+        (
+            {'must_have_shape': 3, 'reshape_to': (2, -1)},
+            'must_have_shape=(3,) and reshape_to=(2, -1) cannot both be met.',
+        ),
+        (
+            {'must_have_shape': (0, -1), 'reshape_to': 2},
+            'must_have_shape=(0, N) and reshape_to=(2,) cannot both be met.',
+        ),
+        (
+            {'must_have_ndim': 3, 'broadcast_to': (2, 2)},
+            'must_have_ndim=3 and broadcast_to=(2, 2) cannot both be met.',
+        ),
+        (
+            {'must_have_shape': [(), 2], 'must_have_length': 3},
+            'must_have_shape=[(), (2,)] and must_have_length=3 cannot both be met.',
+        ),
+        (
+            {'must_have_length': -1, 'must_have_min_length': -2},
+            'must_have_length must be greater than or equal to 0. Got -1 instead.',
+        ),
+        (
+            {'broadcast_to': (3, -1)},
+            'broadcast_to values must be greater than or equal to 0. Got -1 instead.',
+        ),
+        (
+            {'must_have_ndim': [-3, -1]},
+            'must_have_ndim must be greater than or equal to 0. Got -1 instead.',
+        ),
+        (
+            {'must_have_shape': [3, 5], 'reshape_to': (2, 2)},
+            'must_have_shape=[(3,), (5,)] and reshape_to=(2, 2) cannot both be met.',
+        ),
+        (
+            {'must_have_shape': 3, 'reshape_to': ()},
+            (
+                'must_have_shape=(3,) and reshape_to=() cannot both be met. '
+                'Shape (3,) has 3 elements, not 1.'
+            ),
+        ),
+        (
+            {'must_have_ndim': 5, 'broadcast_to': (1, 1, 1, 1)},
+            'must_have_ndim=5 and broadcast_to=(1, 1, 1, 1) cannot both be met.',
+        ),
+    ],
+)
+def test_conflict_names_the_fewest_options(options, message):
+    with pytest.raises(ValueError, match=f'^{re.escape(message)}$'):
+        validate_array([[1, 2, 3], [4, 5, 6]], **options)
+
+
+@pytest.mark.parametrize(
+    ('check', 'message'),
+    [
+        (
+            lambda: validate_number(5, must_have_length=3),
+            'must_have_length=3 cannot be met. A scalar counts as length 1.',
+        ),
+        (
+            lambda: validate_array3([1, 2, 3], must_have_length=4),
+            'must_have_length=4 cannot be met. The length is always 3.',
+        ),
+        (
+            lambda: validate_array3([1, 2, 3], must_have_ndim=3),
+            'must_have_ndim=3 cannot be met. The shape always has 1 or 2 dimensions.',
+        ),
+        (
+            lambda: validate_data_range([1, 2], must_have_min_length=3),
+            'must_have_min_length=3 cannot be met. The length is always 2.',
+        ),
+        (
+            lambda: validate_arrayN([1, 2], must_have_length=-1),
+            'must_have_length must be greater than or equal to 0. Got -1 instead.',
+        ),
+        (
+            lambda: validate_arrayN([1], must_have_min_length=3, must_have_max_length=2),
+            'must_have_min_length=3 and must_have_max_length=2 cannot both be met.',
+        ),
+        (
+            lambda: validate_dimensionality(4, must_have_length=2),
+            'must_have_length=2 cannot be met. A scalar counts as length 1.',
+        ),
+        (
+            lambda: validate_arrayN([1], must_have_ndim=3),
+            'must_have_ndim=3 cannot be met. The shape always has 0, 1 or 2 dimensions.',
+        ),
+        (
+            lambda: validate_array3(1, broadcast=True, must_have_length=1),
+            'must_have_length=1 cannot be met. The length is always 3.',
+        ),
+    ],
+)
+def test_conflict_with_what_a_function_fixes_names_only_the_given_option(check, message):
+    with pytest.raises(ValueError, match=f'^{re.escape(message)}$'):
+        check()
+
+
+def test_more_dimensions_than_numpy_allows_is_no_conflict():
+    with pytest.raises(ValueError, match=f'must have {2**70} dimensions. Got 1 instead'):
+        validate_array([1], must_have_ndim=2**70)
+
+
+@pytest.mark.filterwarnings('ignore:the matrix subclass:PendingDeprecationWarning')
+def test_message_shows_the_value_of_a_matrix():
+    with pytest.raises(ValueError, match=re.escape('finite values. Got nan instead')):
+        check_finite(np.matrix([[1.0, np.nan]]))
+    with pytest.raises(ValueError, match=re.escape('integer-like values. Got 1.5 instead')):
+        check_integer(np.matrix([[1, 1.5]]))
+    with pytest.raises(ValueError, match=re.escape('to have dtype int64. Got 1.5 instead')):
+        validate_array(np.matrix([[1, 1.5]]), dtype_out=int)
+    with pytest.raises(ValueError, match=re.escape('duplicate values. Got nan more than once')):
+        check_unique(np.matrix([[1, np.nan], [np.nan, 2]]))
+
+
+def test_masked_array_is_no_shape():
+    masked = np.ma.masked_array([3, 7], mask=[False, True])
+    for option in ('must_have_shape', 'reshape_to', 'broadcast_to'):
+        with pytest.raises(
+            TypeError, match=f'{option} must be an integer or a (sequence|tuple) of'
+        ):
+            validate_array([3, 7, 1], **{option: masked})
+    with pytest.raises(TypeError, match='Shape must be an integer or a tuple'):
+        check_shape([1, 2, 3], masked)
+    with pytest.raises(TypeError, match='ndim must be an integer or a sequence of integers'):
+        check_ndim([1], np.ma.masked_array(1, mask=True))
+    assert validate_array([1, 2], reshape_to=np.ma.masked_array([2, 1])).shape == (2, 1)
+
+
+def test_bound_text_stands_in_the_same_order_to_the_limit():
+    assert _bound_text(np.float32(0.1), 0.1) == '0.10000000149011612'
+    assert _bound_text(np.float32(0.7), 0.7) == '0.699999988079071'
+    assert _bound_text(np.float16(0.1), 0.1) == '0.0999755859375'
+    assert _bound_text(np.float32(0.9), 0.1) == '0.9'
+    assert _bound_text(np.float64(0.1), 0.05) == '0.1'
+    assert _bound_text(2**70, 1) == str(2**70)
+
+
+def test_dimensionality_message_lists_the_values_only_for_the_default_range():
+    with pytest.raises(ValueError, match=re.escape("'2D' or '3D'. Got 7 instead")):
+        validate_dimensionality(np.array(7))
+    assert validate_dimensionality(50, must_be_in_range=[0, 100]) == 50
+    with pytest.raises(ValueError, match='must_have_length=3 cannot be met'):
+        validate_dimensionality(50, must_be_in_range=[0, 100], must_have_length=3)
+    with pytest.raises(ValueError, match='must_be_in_range with 2 elements must be sorted'):
+        validate_dimensionality(5, must_be_in_range=[3, 0])
+    with pytest.raises(ValueError, match=re.escape('less than or equal to 1. Got 2 instead')):
+        validate_dimensionality(2, must_be_in_range=[0, 1])
+
+
+@pytest.mark.parametrize(
+    ('rng', 'error', 'message'),
+    [
+        ([[1, 2], [3]], ValueError, 'Its items have different shapes.'),
+        (['a', 'b'], TypeError, 'must have real numbers. Got dtype str instead.'),
+    ],
+)
+def test_invalid_range_option_is_named(rng, error, message):
+    match = f'^must_be_in_range .*{re.escape(message)}'
+    with pytest.raises(error, match=match):
+        validate_array([1], must_be_in_range=rng)
+
+
+@pytest.mark.parametrize('rng', [['a', 'b'], [False, True], np.array([False, True])])
+def test_invalid_range_is_not_blamed_on_a_value(rng):
+    with pytest.raises(TypeError, match=r'^Range must have real numbers\. Got dtype'):
+        check_range([5], rng)
+
+
+def test_valid_range_of_objects_is_not_blamed():
+    rng = np.array([1, 9], dtype=object)
+    assert validate_array([5], must_be_in_range=rng) == 5
+    with pytest.raises(ValueError, match=r'^Array values must all be .* equal to 9\. Got 50'):
+        validate_array([50], must_be_in_range=rng)
+
+
+def test_shape_of_any_size_can_be_reshaped_to_an_empty_one():
+    assert validate_array(np.zeros((0, 3)), must_have_shape=(0, -1), reshape_to=0).shape == (0,)
+    with pytest.raises(ValueError, match=re.escape('must have shape (0, N). Got shape (1, 3)')):
+        validate_array(np.zeros((1, 3)), must_have_shape=(0, -1), reshape_to=0)
+
+
+TEXT = ['a', 'b']
+MIXED = np.array([1, 'a'], dtype=object)
+
+
+@pytest.mark.parametrize(
+    ('check', 'message'),
+    [
+        (lambda: check_finite(TEXT), 'Array must have numbers. Got dtype str'),
+        (lambda: check_finite(MIXED, name='x'), 'x must have numbers. Got dtype object'),
+        (lambda: check_integer(TEXT, name='x'), 'x must have real numbers. Got dtype str'),
+        (lambda: check_integer([1j]), 'Array must have real numbers. Got dtype complex128'),
+        (lambda: check_nonnegative(TEXT, name='x'), 'x must have real numbers. Got dtype str'),
+        (lambda: check_greater_than(TEXT, 2**70), 'Array must have real numbers. Got dtype str'),
+        (lambda: check_less_than(MIXED, 0), 'Array must have real numbers. Got dtype object'),
+        (lambda: check_range(TEXT, [0, 1]), 'Array must have real numbers. Got dtype str'),
+        (
+            lambda: check_sorted(MIXED, name='x'),
+            'x must have values that can be ordered. Got dtype object',
+        ),
+        (
+            lambda: check_unique(MIXED, name='x'),
+            'x must have values that can be ordered. Got dtype object',
+        ),
+        (
+            lambda: validate_array(TEXT, must_be_real=False, must_be_finite=True),
+            'Array must have numbers. Got dtype str',
+        ),
+    ],
+)
+def test_unsupported_dtype_is_named(check, message):
+    with pytest.raises(TypeError, match=f'^{re.escape(message)} instead\\.$'):
+        check()
+
+
+@pytest.mark.parametrize(
+    'check',
+    [
+        lambda array: check_shape(array, 3),
+        lambda array: check_subdtype(array, float),
+        lambda array: check_length(array, exact_length=2, must_be_1d=True),
+        validate_dimensionality,
+    ],
+)
+def test_items_of_different_shapes_are_reported(check):
+    with pytest.raises(ValueError, match=r'Its items have different shapes\.$'):
+        check([[1], [1, 2]])
+
+
+@pytest.mark.parametrize('array', [[True], [1j], np.array(['2020'], 'M8[Y]')])
+def test_finite_check_accepts_numbers_that_are_not_real(array):
+    assert check_finite(array) is array
+
+
+class Refusing(np.ndarray):
+    """An array whose operations all fail."""
+
+    def __array_ufunc__(self, *args, **kwargs):
+        """Refuse every operation."""
+        msg = 'not today'
+        raise TypeError(msg)
+
+
+@pytest.mark.parametrize('check', [check_finite, check_integer, check_nonnegative])
+def test_error_from_an_array_subclass_is_kept(check):
+    with pytest.raises(TypeError, match=r'^not today$') as error:
+        check(np.array([-1.5, np.nan]).view(Refusing))
+    assert error.value.__cause__ is None
+
+
+def test_first_failed_value_follows_the_order_of_the_rows():
+    array = np.asfortranarray([[1.0, np.inf], [np.nan, 1.0]])
+    with pytest.raises(ValueError, match=r'Got inf instead\.$'):
+        check_finite(array)
+
+
+@pytest.mark.parametrize(
+    ('check', 'message'),
+    [
+        (lambda: validate_number(None, name='radius'), 'Got None when casting radius to a NumPy'),
+        (lambda: validate_array3([1, [2, 3]], name='center'), 'center cannot be cast as'),
+        (lambda: check_finite(None, name='x'), 'Got None when casting x to a NumPy'),
+        (lambda: check_shape(None, 3, name='x'), 'Got None when casting x to a NumPy'),
+        (lambda: check_ndim([[1], [1, 2]], 1, name='x'), 'x cannot be cast as'),
+        (lambda: check_range([1], [None, 1]), 'Got [None, 1] when casting Range to a NumPy'),
+        (lambda: check_less_than(1, None), 'Got None when casting Value to a NumPy'),
+        (lambda: check_less_than(None, 1, name='x'), 'Got None when casting x to a NumPy'),
+        (lambda: check_greater_than(None, 1, name='x'), 'Got None when casting x to a NumPy'),
+        (lambda: validate_dimensionality([[1], [1, 2]], name='dim'), 'dim cannot be cast as'),
+        (
+            lambda: validate_array([1], must_be_in_range=[None, 1]),
+            'Got [None, 1] when casting must_be_in_range to a NumPy',
+        ),
+        (
+            lambda: validate_array(2**70, to_list=True, dtype_out=bool, name='x'),
+            'when casting x to a NumPy',
+        ),
+    ],
+)
+def test_cast_error_names_the_argument(check, message):
+    with pytest.raises((TypeError, ValueError), match=re.escape(message)):
+        check()
+
+
+@pytest.mark.parametrize(
+    ('check', 'message'),
+    [
+        (
+            lambda: validate_array('a', must_have_dtype=float),
+            "Array must have a dtype that is a subtype of <class 'float'>. Got dtype str instead.",
+        ),
+        (
+            lambda: validate_array([True], must_have_dtype=bool),
+            "must_have_dtype=<class 'bool'> and must_be_real=True cannot both be met.",
+        ),
+        (
+            lambda: validate_array([True], must_have_dtype=[bool, float]),
+            'Array must have real numbers. Got dtype bool instead.',
+        ),
+        (
+            lambda: validate_array(1, must_have_dtype=[float, 'nope']),
+            "must_have_dtype must be a dtype or a sequence of dtypes. Got 'nope' instead.",
+        ),
+        (
+            lambda: check_subdtype(1, 'nope'),
+            "base_dtype must be a dtype or a sequence of dtypes. Got 'nope' instead.",
+        ),
+        (
+            lambda: validate_array(1, dtype_out=5),
+            'dtype_out must be a dtype that an array can have. Got 5 instead.',
+        ),
+        (
+            lambda: validate_array(2**70, dtype_out='nope'),
+            "dtype_out must be a dtype that an array can have. Got 'nope' instead.",
+        ),
+        (
+            lambda: validate_array([True], must_have_dtype=[bool, np.uint8]),
+            'Array must have real numbers. Got dtype bool instead.',
+        ),
+        (
+            lambda: validate_array([True], must_have_dtype=[bool, int]),
+            'Array must have real numbers. Got dtype bool instead.',
+        ),
+    ],
+)
+def test_dtype_option_at_fault_is_named(check, message):
+    with pytest.raises(TypeError, match=f'^{re.escape(message)}$'):
+        check()
+
+
+def test_nan_is_blamed_for_an_array_that_is_not_sorted():
+    with pytest.raises(
+        ValueError, match=r'^x must not contain NaN to be sorted in ascending order'
+    ):
+        check_sorted([1, np.nan, 3], name='x')
+
+
+@pytest.mark.parametrize(
+    ('array', 'blamed'),
+    [
+        ([np.nan, 1, 2], 'must not contain NaN to'),
+        ([3, 1, np.nan], 'with 3 elements must'),
+        (np.ma.masked_array([np.nan, 3, 1], mask=[1, 0, 0]), 'with 3 elements must'),
+        (np.ma.masked_array([np.nan, 3, np.nan], mask=[1, 0, 0]), 'must not contain NaN to'),
+    ],
+)
+def test_first_pair_out_of_order_decides_whether_nan_is_blamed(array, blamed):
+    with pytest.raises(ValueError, match=f'^Array {blamed} be sorted in ascending order'):
+        check_sorted(array)
+
+
+@pytest.mark.parametrize(
+    ('check', 'error', 'message'),
+    [
+        (
+            lambda: check_contains(5, must_contain=1),
+            TypeError,
+            'Container must be a list, a set or ',
+        ),
+        (
+            lambda: check_contains('abc', must_contain=1),
+            TypeError,
+            "Input cannot be looked up in 'abc'. Got 1 instead.",
+        ),
+        (
+            lambda: check_contains(np.eye(3), must_contain=np.array([1, 2]), name='x'),
+            ValueError,
+            'x cannot be looked up in array(',
+        ),
+        (
+            lambda: check_instance(5, 5),
+            TypeError,
+            'The required type must be a type or a tuple of types. Got 5 instead.',
+        ),
+        (
+            lambda: check_iterable_items(np.array(5), int, name='x'),
+            TypeError,
+            'x must be an iterable. Got an array with 0 dimensions instead.',
+        ),
+    ],
+)
+def test_error_of_a_check_that_cannot_run_is_ours(check, error, message):
+    with pytest.raises(error, match=f'^{re.escape(message)}'):
+        check()
+
+
+@pytest.mark.parametrize('tolerance', [-1, 0, np.nan, 'a', None, [], [1, 2]])
+def test_invalid_tolerance_is_not_blamed_on_the_rotation(tolerance):
+    with pytest.raises((TypeError, ValueError), match='tolerance') as error:
+        validate_rotation(np.eye(3), tolerance=tolerance)
+    assert 'Rotation' not in str(error.value)
+
+
+@pytest.mark.parametrize('length', [np.array([4, 5]), np.array([], dtype=int)])
+@pytest.mark.parametrize('validate', [validate_arrayN, validate_array3])
+def test_array_option_of_a_fixed_shape_function(validate, length):
+    with pytest.raises(ValueError, match=r'length') as error:
+        validate([1, 2, 3], must_have_length=length)
+    assert 'ambiguous' not in str(error.value)
+
+
+@pytest.mark.parametrize('empty', [(), [], range(0), np.array([], dtype=int)])
+@pytest.mark.parametrize(
+    ('check', 'option'),
+    [
+        (lambda empty: check_length([1], empty), 'exact_length'),
+        (lambda empty: check_ndim([1], empty), 'ndim'),
+        (lambda empty: validate_array([1], must_have_length=empty), 'must_have_length'),
+        (lambda empty: validate_array([1], must_have_ndim=empty), 'must_have_ndim'),
+    ],
+)
+def test_option_that_allows_nothing_is_named(check, option, empty):
+    with pytest.raises(ValueError, match=f'^{option} must allow at least one value'):
+        check(empty)
+
+
+@pytest.mark.parametrize(
+    ('check', 'message'),
+    [
+        (lambda: check_length([1, 2], (1, 1)), 'equal to 1. Got length 2 instead.'),
+        (lambda: check_length([1], (2, 3, 2)), 'equal to 2 or 3. Got length 1 instead.'),
+        (lambda: check_ndim([1], (2, 2)), 'must have 2 dimensions. Got 1 instead.'),
+        (lambda: check_ndim([[1]], (1, 1)), 'must have 1 dimension. Got 2 instead.'),
+    ],
+)
+def test_allowed_value_is_listed_once(check, message):
+    with pytest.raises(ValueError, match=f'{re.escape(message)}$'):
+        check()
+
+
+@pytest.mark.parametrize(
+    'check',
+    [
+        lambda array: check_subdtype(array, 'bogus'),
+        lambda array: validate_array(array, must_have_dtype='bogus'),
+        lambda array: validate_array(array, must_have_length='a'),
+        lambda array: validate_array(array, must_have_ndim=3, must_have_shape=3),
+        lambda array: validate_array(2**70, dtype_out='bogus'),
+        check_finite,
+        check_integer,
+        check_nonnegative,
+        check_sorted,
+    ],
+)
+def test_error_does_not_keep_the_array(check):
+    array = np.array([-1.5, np.nan]).view(Refusing)
+    kept = weakref.ref(array)
+    gc.disable()
+    try:
+        with contextlib.suppress(TypeError, ValueError):
+            check(array)
+        del array
+        assert kept() is None
+    finally:
+        gc.enable()
+
+
+@pytest.mark.parametrize('wrap', [lambda item: item, lambda item: (int, item)])
+def test_protocol_that_has_no_runtime_check_is_still_a_type(wrap):
+    class Drawable(typing.Protocol):
+        """A protocol that isinstance refuses."""
+
+    with pytest.raises(TypeError, match='runtime_checkable'):
+        check_instance('a', wrap(Drawable))
+
+
+@pytest.mark.parametrize(
+    ('check', 'message'),
+    [
+        (
+            lambda: check_greater_than(np.ma.array([-1, 2, 3], mask=[0, 0, 1], dtype=object), 0),
+            'must all be greater than 0. Got -1 instead.',
+        ),
+        (
+            lambda: check_greater_than(np.ma.array([1, 2], mask=True, dtype=object), 0),
+            'must all be greater than 0. Got masked instead.',
+        ),
+        (lambda: check_greater_than(np.ma.masked, 0), 'than 0. Got masked instead.'),
+        (
+            lambda: check_range(np.ma.array(5, mask=True, dtype=object), [0, 1]),
+            'than or equal to 0. Got masked instead.',
+        ),
+        (
+            lambda: check_less_than(np.ma.array([9, 7, 1], mask=[1, 0, 0]), 5),
+            'less than 5. Got 7 instead.',
+        ),
+        (
+            lambda: check_greater_than(np.array([np.nan, 5.0], dtype=object), 0),
+            'must all be greater than 0. Got nan instead.',
+        ),
+        (lambda: check_range([[4, 9], [1, 7]], [2, 8]), 'than or equal to 2. Got 1 instead.'),
+        (lambda: check_less_than([[4, 9], [1, 7]], 5), 'less than 5. Got 9 instead.'),
+    ],
+)
+@pytest.mark.filterwarnings('ignore:invalid value encountered in greater:RuntimeWarning')
+def test_value_furthest_beyond_a_bound_is_shown(check, message):
+    with pytest.raises(ValueError, match=f'{re.escape(message)}$'):
+        check()
+
+
+def test_number_is_shown_for_an_array_subclass():
+    class Named(np.ndarray):
+        """An array with a repr of its own."""
+
+        def __repr__(self):
+            return 'Named'
+
+    with pytest.raises(ValueError, match=r'Got -1 instead\.$'):
+        check_nonnegative(np.array([1, -1]).view(Named))
+
+
+@pytest.mark.skipif(NUMPY_VERSION_INFO < (2, 0), reason='NumPy 1 allows 32 dimensions')
+@pytest.mark.parametrize('check', [check_finite, check_integer, check_sorted])
+def test_failure_in_an_array_of_many_dimensions(check):
+    array = np.full((1,) * 32 + (2,), [np.nan, 0.5])
+    with pytest.raises(ValueError, match='nan'):
+        check(array)
+
+
+def test_error_of_a_container_is_kept():
+    class Closed:
+        """A container that only has items."""
+
+        def __getitem__(self, index):
+            msg = 'index needs a unit'
+            raise TypeError(msg)
+
+    with pytest.raises(TypeError, match=r'^Input cannot be looked up in') as error:
+        check_contains(Closed(), must_contain='a')
+    assert str(error.value.__cause__) == 'index needs a unit'
+
+
+def test_error_of_a_range_is_kept():
+    class Closed:
+        """A range that cannot be read."""
+
+        def __array__(self, dtype=None, copy=None):
+            msg = 'my own failure'
+            raise TypeError(msg)
+
+    with pytest.raises(TypeError, match=r'^my own failure$'):
+        validate_array([1], must_be_in_range=Closed())
+
+
+def test_items_without_an_order_are_checked_against_a_dtype():
+    class Item:
+        """A number that cannot be compared."""
+
+        def __init__(self, value):
+            self.value = value
+
+        def __array__(self, dtype=None, copy=None):
+            return np.array(self.value, dtype=dtype)
+
+        def __float__(self):
+            return self.value
+
+    with pytest.raises(ValueError, match=r'equal to 255 to have dtype uint8\. Got 300\.0 instead'):
+        validate_array([Item(300.0), Item(1.0)], dtype_out='uint8')
+
+
+@pytest.mark.parametrize(
+    ('array', 'strict', 'message'),
+    [
+        ([1, 2, 3, 4, 9, 8, 10, 11, 12], False, 'in ascending order. Got 9 before 8.'),
+        ([1.0, 2, 3, 3, 9, 10, 11, 12], True, 'in strict ascending order. Got 3.0 before 3.0.'),
+        ([2, 1], False, 'in ascending order. Got:\n    array([2, 1])'),
+    ],
+)
+def test_items_out_of_order_are_shown(array, strict, message):
+    with pytest.raises(ValueError, match=f'{re.escape(message)}$'):
+        check_sorted(array, strict=strict)
+
+
+@pytest.mark.parametrize(
+    ('array', 'dtype'), [('abc', 'str'), (b'abc', 'bytes'), (1j, 'complex128')]
+)
+def test_dtype_is_shown_without_its_length(array, dtype):
+    with pytest.raises(TypeError, match=f'Got dtype {dtype} instead'):
+        check_real(array)
+
+
+@pytest.mark.parametrize(
+    'check',
+    [
+        lambda array: check_subdtype(array, float, name='x'),
+        lambda array: check_range(array, [0, 1], name='x'),
+        lambda array: check_shape(array, 3, name='x'),
+        lambda array: check_real(array, name='x'),
+        lambda array: check_sorted(array, name='x'),
+        lambda array: check_unique(array, name='x'),
+        lambda array: check_integer(array, name='x'),
+    ],
+)
+def test_items_of_different_shapes_name_the_argument(check):
+    with pytest.raises(ValueError, match=r'^x cannot be cast as .* different shapes\.$'):
+        check([[1], [1, 2]])
+
+
+def test_cast_error_without_a_name():
+    with pytest.raises(ValueError, match=r"^Input cannot be cast as <class 'numpy.ndarray'>\.$"):
+        _cast_to_numpy('abc', dtype=float)
+    with pytest.raises(TypeError, match=r'when casting to a NumPy array\.$'):
+        _cast_to_numpy(None)
+
+
+def test_empty_masked_array_shows_no_value():
+    with pytest.raises(ValueError, match=r'^Array must have finite values\.$'):
+        check_finite(np.ma.masked_array([]))

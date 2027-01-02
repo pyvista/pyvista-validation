@@ -9,6 +9,8 @@ from typing import overload
 
 import numpy as np
 
+from pyvista_validation._messages import _dtype_text
+
 if TYPE_CHECKING:
     import numpy.typing as npt
 
@@ -132,29 +134,29 @@ def _cast_to_tuple(arr: _AnyArrayLikeOrScalar, /) -> _ToAnyTuple:
 
 # fmt: off
 @overload
-def _cast_to_numpy(arr: npt.NDArray[_AnyScalarInT] | _AnyScalarInT, /, *, as_any: bool = ..., dtype: None = None, copy: bool = ..., must_be_real: bool = ...) -> npt.NDArray[_AnyScalarInT]: ...  # type: ignore[overload-overlap]
+def _cast_to_numpy(arr: npt.NDArray[_AnyScalarInT] | _AnyScalarInT, /, *, as_any: bool = ..., dtype: None = None, copy: bool = ..., must_be_real: bool = ..., name: str | None = ...) -> npt.NDArray[_AnyScalarInT]: ...  # type: ignore[overload-overlap]
 @overload
-def _cast_to_numpy(arr: _EmptyList, /, *, as_any: bool = ..., dtype: None = None, copy: bool = ..., must_be_real: bool = ...) -> npt.NDArray[np.float64]: ...  # type: ignore[overload-overlap]
+def _cast_to_numpy(arr: _EmptyList, /, *, as_any: bool = ..., dtype: None = None, copy: bool = ..., must_be_real: bool = ..., name: str | None = ...) -> npt.NDArray[np.float64]: ...  # type: ignore[overload-overlap]
 @overload
-def _cast_to_numpy(arr: bool | _NestedBool, /, *, as_any: bool = ..., dtype: None = None, copy: bool = ..., must_be_real: bool = ...) -> npt.NDArray[np.bool_]: ...  # type: ignore[overload-overlap]
+def _cast_to_numpy(arr: bool | _NestedBool, /, *, as_any: bool = ..., dtype: None = None, copy: bool = ..., must_be_real: bool = ..., name: str | None = ...) -> npt.NDArray[np.bool_]: ...  # type: ignore[overload-overlap]
 @overload
-def _cast_to_numpy(arr: int | _NestedInt, /, *, as_any: bool = ..., dtype: None = None, copy: bool = ..., must_be_real: bool = ...) -> npt.NDArray[np.int64]: ...
+def _cast_to_numpy(arr: int | _NestedInt, /, *, as_any: bool = ..., dtype: None = None, copy: bool = ..., must_be_real: bool = ..., name: str | None = ...) -> npt.NDArray[np.int64]: ...
 @overload
-def _cast_to_numpy(arr: float | _NestedFloat, /, *, as_any: bool = ..., dtype: None = None, copy: bool = ..., must_be_real: bool = ...) -> npt.NDArray[np.float64]: ...
+def _cast_to_numpy(arr: float | _NestedFloat, /, *, as_any: bool = ..., dtype: None = None, copy: bool = ..., must_be_real: bool = ..., name: str | None = ...) -> npt.NDArray[np.float64]: ...
 @overload
-def _cast_to_numpy(arr: npt.NDArray[np.str_] | np.str_ | str | _NestedStr, /, *, as_any: bool = ..., dtype: None = None, copy: bool = ..., must_be_real: bool = ...) -> npt.NDArray[np.str_]: ...
+def _cast_to_numpy(arr: npt.NDArray[np.str_] | np.str_ | str | _NestedStr, /, *, as_any: bool = ..., dtype: None = None, copy: bool = ..., must_be_real: bool = ..., name: str | None = ...) -> npt.NDArray[np.str_]: ...
 @overload
-def _cast_to_numpy(arr: _ArrayLikeOrScalar, /, *, as_any: bool = ..., dtype: type[_ScalarT], copy: bool = ..., must_be_real: bool = ...) -> npt.NDArray[_ScalarT]: ...  # type: ignore[overload-overlap]
+def _cast_to_numpy(arr: _ArrayLikeOrScalar, /, *, as_any: bool = ..., dtype: type[_ScalarT], copy: bool = ..., must_be_real: bool = ..., name: str | None = ...) -> npt.NDArray[_ScalarT]: ...  # type: ignore[overload-overlap]
 @overload
-def _cast_to_numpy(arr: _ArrayLikeOrScalar, /, *, as_any: bool = ..., dtype: type[bool], copy: bool = ..., must_be_real: bool = ...) -> npt.NDArray[np.bool_]: ...  # type: ignore[overload-overlap]
+def _cast_to_numpy(arr: _ArrayLikeOrScalar, /, *, as_any: bool = ..., dtype: type[bool], copy: bool = ..., must_be_real: bool = ..., name: str | None = ...) -> npt.NDArray[np.bool_]: ...  # type: ignore[overload-overlap]
 @overload
-def _cast_to_numpy(arr: _ArrayLikeOrScalar, /, *, as_any: bool = ..., dtype: type[int], copy: bool = ..., must_be_real: bool = ...) -> npt.NDArray[np.int64]: ...
+def _cast_to_numpy(arr: _ArrayLikeOrScalar, /, *, as_any: bool = ..., dtype: type[int], copy: bool = ..., must_be_real: bool = ..., name: str | None = ...) -> npt.NDArray[np.int64]: ...
 @overload
-def _cast_to_numpy(arr: _ArrayLikeOrScalar, /, *, as_any: bool = ..., dtype: type[float], copy: bool = ..., must_be_real: bool = ...) -> npt.NDArray[np.float64]: ...
+def _cast_to_numpy(arr: _ArrayLikeOrScalar, /, *, as_any: bool = ..., dtype: type[float], copy: bool = ..., must_be_real: bool = ..., name: str | None = ...) -> npt.NDArray[np.float64]: ...
 @overload
-def _cast_to_numpy(arr: _ArrayLikeOrScalar, /, *, as_any: bool = ..., dtype: _DTypeLike | None = None, copy: bool = ..., must_be_real: bool = ...) -> npt.NDArray[_Scalar]: ...
+def _cast_to_numpy(arr: _ArrayLikeOrScalar, /, *, as_any: bool = ..., dtype: _DTypeLike | None = None, copy: bool = ..., must_be_real: bool = ..., name: str | None = ...) -> npt.NDArray[_Scalar]: ...
 @overload
-def _cast_to_numpy(arr: _AnyArrayLikeOrScalar, /, *, as_any: bool = ..., dtype: _DTypeLike | None = None, copy: bool = ..., must_be_real: bool = ...) -> npt.NDArray[_AnyScalar]: ...
+def _cast_to_numpy(arr: _AnyArrayLikeOrScalar, /, *, as_any: bool = ..., dtype: _DTypeLike | None = None, copy: bool = ..., must_be_real: bool = ..., name: str | None = ...) -> npt.NDArray[_AnyScalar]: ...
 # fmt: on
 def _cast_to_numpy(
     arr: _AnyArrayLikeOrScalar,
@@ -164,6 +166,7 @@ def _cast_to_numpy(
     dtype: _DTypeLike | None = None,
     copy: bool = False,
     must_be_real: bool = False,
+    name: str | None = None,
 ) -> npt.NDArray[_AnyDType]:
     """Cast array to a NumPy ``ndarray``.
 
@@ -198,6 +201,9 @@ def _cast_to_numpy(
         its data type is not integer or floating. Boolean and text arrays are
         not real.
 
+    name : str, optional
+        Variable name to use in the error messages if any are raised.
+
     Raises
     ------
     ValueError
@@ -225,16 +231,17 @@ def _cast_to_numpy(
                 # A structured scalar is a view of the array it comes from
                 out = out.copy()
     except ValueError as e:
-        msg = f'Input cannot be cast as {np.ndarray}.'
+        ragged = ' Its items have different shapes.' if 'inhomogeneous' in str(e) else ''
+        msg = f'{name or "Input"} cannot be cast as {np.ndarray}.{ragged}'
         raise ValueError(msg) from e
     if _is_huge_int(arr) and out.dtype.kind == 'O':
         as_float = _float_array(cast('int', arr))
         out = out if as_float is None else as_float
     if must_be_real and out.dtype.kind not in 'iuf':
-        msg = f'Array must have real numbers. Got dtype {out.dtype.type}'
+        msg = f'{name or "Array"} must have real numbers. Got dtype {_dtype_text(out.dtype)} instead.'
         raise TypeError(msg)
     if out.dtype.kind == 'O':
-        raise _object_array_error(arr)
+        raise _object_array_error(arr, name)
     return out
 
 
@@ -242,11 +249,12 @@ def _cast_to_numpy(
 _NEW_ARRAY_TYPES = frozenset({list, tuple, range, bool, int, float, complex, str, bytes})
 
 
-def _object_array_error(arr: object, /) -> TypeError:
+def _object_array_error(arr: object, name: str | None = None, /) -> TypeError:
     """Return the error for input that only an object array holds."""
     shown = arr.decode(errors='replace') if isinstance(arr, bytes) else arr
+    casting = f'casting {name}' if name else 'casting'
     return TypeError(
-        f'Object arrays are not supported. Got {shown} when casting to a NumPy array.'
+        f'Object arrays are not supported. Got {shown} when {casting} to a NumPy array.'
     )
 
 

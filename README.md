@@ -108,12 +108,12 @@ array([1., 2., 3.])
 >>> check_range([1, 5], rng=[0, 3])
 Traceback (most recent call last):
     ...
-ValueError: Array values must all be less than or equal to 3.
+ValueError: Array values must all be less than or equal to 3. Got 5 instead.
 
 >>> check_subdtype(np.array([1.0]), np.integer)
 Traceback (most recent call last):
     ...
-TypeError: Input has incorrect dtype of 'float64'. The dtype must be a subtype of <class 'numpy.integer'>.
+TypeError: Input must have a dtype that is a subtype of <class 'numpy.integer'>. Got dtype float64 instead.
 ```
 
 Error messages name the offending value and the constraint it violated:
@@ -122,7 +122,7 @@ Error messages name the offending value and the constraint it violated:
 >>> validate_array3([1, 2])
 Traceback (most recent call last):
     ...
-ValueError: Array has shape (2,) which is not allowed. Shape must be one of [(3,), (1, 3), (3, 1)].
+ValueError: Array must have shape (3,), (1, 3) or (3, 1). Got shape (2,) instead.
 ```
 
 Pass `name=` to any function to control how the input is described in that message.
