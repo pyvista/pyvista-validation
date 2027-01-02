@@ -198,11 +198,13 @@ def _base_dtype_error(
     base_dtype: _DTypeLike | tuple[_DTypeLike, ...] | list[_DTypeLike], name: str, /
 ) -> TypeError | None:
     """Return the error for a base dtype that is not one, or None if all are."""
-    bases: Iterable[object] = base_dtype if isinstance(base_dtype, (tuple, list)) else [base_dtype]
+    bases: Iterable[_DTypeLike | None] = (
+        base_dtype if isinstance(base_dtype, (tuple, list)) else [base_dtype]
+    )
     for base in bases:
         try:
             if base is not None:
-                _issubdtype(float, cast('_DTypeLike', base))
+                _issubdtype(float, base)
                 continue
         except TypeError:
             pass

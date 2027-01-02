@@ -42,7 +42,7 @@ def _is_one_size(options: Iterable[object], lowest: int = 0, /) -> bool:
     only = given[0]
     shapes = cast('list[object]', only) if type(only) is list else [only]
     for shape in shapes or [None]:
-        sizes = cast('tuple[object, ...]', shape) if type(shape) is tuple else (shape,)
+        sizes: tuple[object, ...] = shape if type(shape) is tuple else (shape,)
         if len(sizes) > _ALWAYS_ALLOWED_DIMS:
             return False
         for size in sizes:
