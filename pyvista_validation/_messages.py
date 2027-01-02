@@ -52,9 +52,17 @@ def _count_text(numbers: tuple[int, ...], noun: str, /) -> str:
     return f'{_one_of(map(str, numbers))} {noun}{plural}'
 
 
-def _got_first(array: npt.NDArray[np.generic[object]], failed: npt.ArrayLike, /) -> str:
-    """Return the sentence that shows the first value of an array that failed a check."""
-    flags: npt.NDArray[np.generic[object]] = np.asarray(np.ma.filled(failed, fill_value=False))
-    if not flags.any():
-        return ''
-    return f' Got {_value_text(np.asarray(array).flat[int(np.argmax(flags))])} instead.'
+def _first_failure(passed: npt.NDArray[np.bool_], /) -> int | None:
+    """Return the flat index of the first value that did not pass and is not masked, if any."""
+    if isinstance(passed, np.ma.MaskedArray):
+        passed = np.ma.filled(passed, fill_value=True)
+    if not passed.size:
+        return None
+    index = int(np.argmin(passed))
+    return None if passed.item(index) else index
+
+
+def _got_first(array: npt.NDArray[np.generic[object]], passed: npt.NDArray[np.bool_], /) -> str:
+    """Return the sentence that shows the first value of an array that did not pass a check."""
+    index = _first_failure(passed)
+    return '' if index is None else f' Got {_value_text(np.asarray(array).flat[index])} instead.'

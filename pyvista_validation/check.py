@@ -39,6 +39,7 @@ from pyvista_validation._conflicts import _is_one_size
 from pyvista_validation._conflicts import _Options
 from pyvista_validation._messages import _bound_text
 from pyvista_validation._messages import _count_text
+from pyvista_validation._messages import _first_failure
 from pyvista_validation._messages import _got_first
 from pyvista_validation._messages import _one_of
 from pyvista_validation._messages import _shape_text
@@ -378,26 +379,23 @@ def check_sorted(
     second_item = moved[..., 1:]
 
     try:
-        if ascending and not strict:
-            is_sorted = np.all(first_item <= second_item)
-        elif ascending and strict:
-            is_sorted = np.all(first_item < second_item)
-        elif not ascending and not strict:
-            is_sorted = np.all(first_item >= second_item)
-        else:  # not ascending and strict
-            is_sorted = np.all(first_item > second_item)
+        if ascending:
+            in_order = first_item < second_item if strict else first_item <= second_item
+        else:
+            in_order = first_item > second_item if strict else first_item >= second_item
     except TypeError as error:
         raise _unsupported_error(array_, 'values that can be ordered', name, error) from error
 
-    if not is_sorted:
+    if not np.all(in_order):
         # Show the array's elements in error msg if array is small
         msg_body = f'with {array_.size} elements'
         order = 'ascending' if ascending else 'descending'
         strict_ = 'strict ' if strict else ''
-        if array_.dtype.kind == 'f' and np.isnan(cast('_Reals', array_)).any():
-            msg_body = 'must not contain NaN to'
-        else:
-            msg_body = f'{msg_body} must'
+        index = _first_failure(np.asanyarray(in_order)) if array_.dtype.kind == 'f' else None
+        pair = () if index is None else (first_item.flat[index], second_item.flat[index])
+        # NaN equals nothing
+        has_nan = any(value != value for value in pair)  # noqa: PLR0124
+        msg_body = 'must not contain NaN to' if has_nan else f'{msg_body} must'
         msg = (
             f'{name} {msg_body} be sorted in {strict_}{order} order. '
             f'Got:\n    {reprlib.repr(array_)}'
@@ -470,17 +468,19 @@ def check_unique(
         ordered = np.sort(array_, axis=None)
     except TypeError as error:
         raise _unsupported_error(array_, 'values that can be ordered', name, error) from error
-    duplicated = bool(np.any(ordered[1:] == ordered[:-1]))
-    if not duplicated and equal_nan and ordered.dtype.kind in 'fc':
+    same = ordered[1:] == ordered[:-1]
+    repeated: object = None
+    if np.any(same):
+        differs = np.asanyarray(same == np.False_)
+        repeated = np.asarray(ordered).flat[_first_failure(differs) or 0]
+    elif equal_nan and ordered.dtype.kind in 'fc':
         inexact = cast('npt.NDArray[np.inexact]', ordered)
-        duplicated = int(np.count_nonzero(np.isnan(inexact))) > 1
-    if duplicated:
-        masked = isinstance(ordered, np.ma.MaskedArray)
-        unmasked = np.asarray(np.ma.compressed(ordered) if masked else ordered).ravel()
-        repeated = unmasked[1:][(unmasked[1:] == unmasked[:-1]) | (unmasked[1:] != unmasked[1:])]
+        if int(np.count_nonzero(np.isnan(inexact))) > 1:
+            repeated = math.nan
+    if repeated is not None:
         msg = (
             f'{name} must not contain duplicate values. '
-            f'Got {_value_text(repeated[0])} more than once.'
+            f'Got {_value_text(repeated)} more than once.'
         )
         raise ValueError(msg)
     return array
@@ -526,7 +526,7 @@ def check_finite(array: _ArrayT, /, *, name: str = 'Array') -> _ArrayT:
     except TypeError as error:
         raise _unsupported_error(array_, 'numbers', name, error) from error
     if not np.all(finite):
-        msg = f'{name} must have finite values.{_got_first(array_, finite == np.False_)}'
+        msg = f'{name} must have finite values.{_got_first(array_, np.asanyarray(finite))}'
         raise ValueError(msg)
     return array
 
@@ -593,7 +593,7 @@ def check_integer(
         except TypeError as error:
             raise _unsupported_error(array_, 'real numbers', name, error) from error
         if not np.array_equal(array_, floor):
-            msg = f'{name} must have integer-like values.{_got_first(array_, array_ != floor)}'
+            msg = f'{name} must have integer-like values.{_got_first(array_, np.asanyarray(array_ == floor))}'
             raise ValueError(msg)
     return array
 
@@ -1936,7 +1936,7 @@ def _is_ndim(array: npt.NDArray[_AnyScalarT], ndim: int, /) -> bool:
     return array.ndim == ndim
 
 
-def _shape_of(array: _AnyArrayLikeOrScalar, name: str, /) -> tuple[int, ...]:
+def _shape_of(array: _AnyArrayLikeOrScalar, name: str = 'Array', /) -> tuple[int, ...]:
     """Return the shape the input would have as an array, without copying it."""
     try:
         shape = np.shape(cast('npt.ArrayLike', array))

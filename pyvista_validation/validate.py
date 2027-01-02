@@ -851,7 +851,9 @@ def validate_array(
         try:
             check_subdtype(arr_out, must_have_dtype, name=name)
         except TypeError as failed:
-            raise _base_dtype_error(must_have_dtype, 'must_have_dtype') or failed from None
+            if str(failed).startswith('base_dtype'):
+                raise _base_dtype_error(must_have_dtype, 'must_have_dtype') or failed from None
+            raise
     if must_be_real:
         try:
             check_real(arr_out, name=name)
@@ -947,10 +949,10 @@ def validate_array(
                 strict_upper=strict_upper_bound,
                 name=name,
             )
-        except (TypeError, ValueError):
-            invalid = _range_error(must_be_in_range)
-            if invalid is not None:
-                raise invalid from None
+        except (TypeError, ValueError) as failed:
+            # The range is valid once the values are compared with it
+            if not str(failed).startswith(f'{name} values must'):
+                raise _range_error(must_be_in_range) or failed from None
             raise
     if must_be_sorted is not None and must_be_sorted is not False:  # type: ignore[redundant-expr]
         if isinstance(must_be_sorted, Mapping):
@@ -1255,12 +1257,16 @@ def validate_rotation(
     check_contains(
         ['right', 'left', None], must_contain=must_have_handedness, name='must_have_handedness'
     )
-    check_greater_than(tolerance, 0, name='tolerance')
     rotation_matrix = validate_transform3x3(rotation, name=name)
     # The checks below are done in floating point; the input dtype is kept for the output
     matrix = rotation_matrix.astype(np.float64, copy=False).reshape((3, 3))
     norm_diff = np.linalg.norm(matrix @ matrix.T - np.eye(3), ord='fro')
-    if not norm_diff < tolerance:
+    try:
+        is_orthogonal = bool(norm_diff < tolerance)
+    except TypeError:
+        is_orthogonal = False
+    if not is_orthogonal:
+        check_greater_than(tolerance, 0, name='tolerance')
         msg = f'{name} is not valid. Rotation must be orthogonal.'
         raise ValueError(msg)
 
@@ -2491,11 +2497,16 @@ def validate_dimensionality(
     return cast('_DimensionalityOut', out)
 
 
+# The allowed dimensionalities, as error messages list them.
+_DIMENSIONALITIES = _one_of(
+    map(repr, [*_DIMENSIONALITY_ALIASES.values(), *_DIMENSIONALITY_ALIASES])
+)
+
+
 def _dimensionality_error(array: npt.NDArray[np.generic[object]], name: str, /) -> ValueError:
     """Return the error for an array that holds something other than a dimensionality."""
-    allowed = _one_of(map(repr, [*_DIMENSIONALITY_ALIASES.values(), *_DIMENSIONALITY_ALIASES]))
     given = cast('object', array.tolist())
-    return ValueError(f'{name} must be {allowed}. Got {given!r} instead.')
+    return ValueError(f'{name} must be {_DIMENSIONALITIES}. Got {given!r} instead.')
 
 
 def _range_error(rng: VectorLikeFloat, /) -> TypeError | ValueError | None:
@@ -2522,11 +2533,29 @@ _OPTION_NAMES = {
 }
 
 
+# The options that a function which fixes the shape leaves to its caller.
+_SIZE_OPTIONS = (
+    'must_have_ndim',
+    'must_have_length',
+    'must_have_min_length',
+    'must_have_max_length',
+)
+_NO_SIZES: list[object] = [None, None, None, None]
+
+
 def _shape_option_error(
     *, shape_is_fixed: bool = False, **given: object
 ) -> TypeError | ValueError | None:
     """Return the error for shape options that are invalid or that no array can meet, or None."""
-    if _is_one_size(given.values()):
+    if shape_is_fixed:
+        sizes = [given.get(name) for name in _SIZE_OPTIONS]
+        if sizes == _NO_SIZES:
+            return None
+        shape = given['must_have_shape']
+        is_any_length = shape is _ARRAY_N_SHAPES or shape == -1
+        if is_any_length and sizes[0] is None and _is_one_size(sizes):
+            return None
+    elif _is_one_size(given.values(), 0 if given.get('must_have_shape') is None else -1):
         return None
     values = {field: given.get(name) for field, name in _OPTION_NAMES.items()}
     shape = values['shape']
@@ -2899,7 +2928,8 @@ def _astype_integer(
     if out is not None:
         return out
     _check_integer_fits(array, cast('_Limits', _integer_limits(dtype)), dtype, name, given)
-    got = _got_first(array, array != np.floor(cast('npt.NDArray[np.float64]', array)))
+    floor = np.floor(cast('npt.NDArray[np.float64]', array))
+    got = _got_first(array, np.asanyarray(array == floor))
     msg = f'{name} values must all be integers to have dtype {_dtype_of(dtype).name}.{got}'
     raise ValueError(msg)
 

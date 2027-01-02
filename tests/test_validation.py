@@ -4941,9 +4941,21 @@ def test_message_never_shows_a_masked_value(check, array):
         check(array)
 
 
+@pytest.mark.parametrize(
+    'array',
+    [
+        np.ma.masked_array([1, 2], mask=True),
+        np.ma.masked_array([1, 1], mask=True),
+        np.ma.masked_array([1, 2.5, np.nan], mask=[False, True, False]),
+    ],
+)
+def test_masked_values_are_no_duplicates(array):
+    assert check_unique(array) is array
+
+
 def test_first_failed_value_is_never_a_masked_one():
     array = np.ma.masked_array([-5, -3], mask=[True, False])
-    assert _got_first(array, array < 0) == ' Got -3 instead.'
+    assert _got_first(array, array >= 0) == ' Got -3 instead.'
 
 
 def test_integer_limit_is_blamed_only_on_a_value_beyond_it():

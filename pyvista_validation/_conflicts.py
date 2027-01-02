@@ -6,6 +6,7 @@ from itertools import combinations
 import math
 from typing import TYPE_CHECKING
 from typing import NamedTuple
+from typing import cast
 
 from pyvista_validation._messages import _count_text
 from pyvista_validation._messages import _shape_text
@@ -29,10 +30,25 @@ class _Options(NamedTuple):
     max_length: int | None = None
 
 
-def _is_one_size(options: Iterable[object], /) -> bool:
-    """Return whether the only option given is a single size, which some array always has."""
+# The number of dimensions that every version of NumPy allows.
+_ALWAYS_ALLOWED_DIMS = 32
+
+
+def _is_one_size(options: Iterable[object], lowest: int = 0, /) -> bool:
+    """Return whether the only option given has plain sizes, which some array always meets."""
     given = [option for option in options if option is not None]
-    return len(given) == 1 and type(given[0]) is int and given[0] >= 0
+    if len(given) != 1:
+        return False
+    only = given[0]
+    shapes = cast('list[object]', only) if type(only) is list else [only]
+    for shape in shapes or [None]:
+        sizes = cast('tuple[object, ...]', shape) if type(shape) is tuple else (shape,)
+        if len(sizes) > _ALWAYS_ALLOWED_DIMS:
+            return False
+        for size in sizes:
+            if type(size) is not int or size < lowest:
+                return False
+    return True
 
 
 def _conflict_message(options: _Options, names: dict[str, str], /) -> str | None:
