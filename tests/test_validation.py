@@ -5723,6 +5723,7 @@ def test_protocol_that_has_no_runtime_check_is_still_a_type(wrap):
         (lambda: check_less_than([[4, 9], [1, 7]], 5), 'less than 5. Got 9 instead.'),
     ],
 )
+@pytest.mark.filterwarnings('ignore:invalid value encountered in greater:RuntimeWarning')
 def test_value_furthest_beyond_a_bound_is_shown(check, message):
     with pytest.raises(ValueError, match=f'{re.escape(message)}$'):
         check()
