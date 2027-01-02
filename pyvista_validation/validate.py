@@ -35,6 +35,7 @@ from pyvista_validation._cast_array import _is_huge_int
 from pyvista_validation._cast_array import _object_array_error
 from pyvista_validation._cast_array import _to_tuple
 from pyvista_validation._cast_array import _tolist
+from pyvista_validation.check import _FLOAT64_EXACT
 from pyvista_validation.check import _dims
 from pyvista_validation.check import _dtype_of
 from pyvista_validation.check import _issubdtype
@@ -908,7 +909,7 @@ def validate_array(
             check_integer(numeric, strict=False, name=name)
     if must_be_in_range is not None:
         check_range(
-            numeric,
+            cast('int', arr) if _is_huge_int(arr) else numeric,
             must_be_in_range,
             strict_lower=strict_lower_bound,
             strict_upper=strict_upper_bound,
@@ -2472,9 +2473,6 @@ def _changes_shape(shape: tuple[int, ...], reshape_to: object, /) -> bool:
 # The first integer that ``int64`` cannot hold, as the float NumPy reads it as.
 _FIRST_BEYOND_INT64 = 2.0**63
 
-# The largest magnitude below which ``float64`` holds every integer.
-_EXACT_AS_FLOAT = 2.0**53
-
 
 def _asarray_any(
     obj: object, dtype: _DTypeLike | type[object] | None = None, /
@@ -2568,7 +2566,7 @@ def _reread_integers(
     if not array.size:
         return None
     low, high = _span(array)
-    if -_EXACT_AS_FLOAT < low <= high < _EXACT_AS_FLOAT:
+    if -_FLOAT64_EXACT < low <= high < _FLOAT64_EXACT:
         return None
     lowest, highest = limits
     # The largest 64-bit integer reads as the float one above it
