@@ -14,6 +14,8 @@ if TYPE_CHECKING:
 
 # The letters that stand for the sizes of a shape that can vary.
 _SIZE_LETTERS = 'NMLKJIHG'
+# The most dimensions that the ``flat`` iterator of an array supports.
+_MAX_FLAT_DIMS = 32
 
 
 def _one_of(values: Iterable[str], /) -> str:
@@ -69,7 +71,10 @@ def _first_failure(passed: npt.NDArray[np.bool_], /) -> int | None:
 
 def _item_at(array: npt.NDArray[np.generic[object]], index: int, /) -> object:
     """Return the item of an array at a flat index."""
-    return cast('object', np.asarray(array)[np.unravel_index(index, array.shape)])
+    array = np.asarray(array)
+    if array.ndim <= _MAX_FLAT_DIMS:
+        return array.flat[index]
+    return cast('object', array[np.unravel_index(index, array.shape)])
 
 
 def _got_first(array: npt.NDArray[np.generic[object]], passed: npt.NDArray[np.bool_], /) -> str:
